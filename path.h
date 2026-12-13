@@ -21,6 +21,7 @@ struct F {
 struct Primitive {
   F a, e, f;
   int m;
+  F na, nb, nc;   // corner normals; equal to the face normal when flat
 };
 struct Bounds {
   F lo, hi;
@@ -34,6 +35,7 @@ struct Camera {
   F eye, right, up, front;
   int w, h, spp, depth;
   float span, azimuth, textureStrength;
+  int smooth;   // interpolate corner normals when the OBJ requested it
 };
 FN F operator+(F a, F b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 FN F operator-(F a, F b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -55,6 +57,7 @@ FN float recip(float x) { return fabs(x) < 1.e-18f ? 1.e18f : 1.f / x; }
 struct Hit {
   int index;
   float dist;
+  float u, v;     // barycentric weights of e and f at the hit point
 };
 // Balanced median splits keep traversal depth below 48.
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
@@ -92,7 +95,7 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
         continue;
       float z = dp(t.f, q) / det;
       if (z > 0.00008f && z < hit.dist) {
-        hit = {i, z};
+        hit = {i, z, u, v};
         if (shadow)
           return hit;
       }
@@ -210,7 +213,10 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
     int m = 10;
     if (hit.index >= 0) {
       Primitive t = g.t[hit.index];
-      n = norm(cp(t.e, t.f));
+      if (cam.smooth)
+        n = norm(t.na + (t.nb - t.na) * hit.u + (t.nc - t.na) * hit.v);
+      else
+        n = norm(cp(t.e, t.f));
       if (dp(n, d) > 0)
         n = n * (-1.f);
       m = t.m;

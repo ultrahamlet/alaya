@@ -1,6 +1,7 @@
 #include "geometry.hpp"
 #include <atomic>
 #include <cstdint>
+#include <unordered_map>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -9,7 +10,10 @@ double axis(V a, int i) { return i == 0 ? a.x : i == 1 ? a.y : a.z; }
 struct Tri {
   V a, e, f, center;
   int mat;
+  int ia, ib, ic;      // source vertex indices (for smooth normals)
+  V na, nb, nc;        // corner normals (face normal when flat-shaded)
 };
+bool g_smooth = false;
 vector<Tri> tris;
 struct Node {
   double lo[3] = {1e20, 1e20, 1e20}, hi[3] = {-1e20, -1e20, -1e20};
@@ -72,22 +76,98 @@ void load(string path) {
         throw runtime_error("vertex");
       vs.push_back(v);
     }
+    if (op == "sm")
+      g_smooth = true;
     if (op == "f") {
       vector<V> poly;
+      vector<int> idx;
       string w;
       while (s >> w && w[0] != '#') {
         int i = stoi(w);
-        poly.push_back(vs.at(i < 0 ? int(vs.size()) + i : i - 1));
+        int r = i < 0 ? int(vs.size()) + i : i - 1;
+        idx.push_back(r);
+        poly.push_back(vs.at(r));
       }
       for (size_t i = 2; i < poly.size(); i++) {
         V a = poly[0], b = poly[i - 1], c = poly[i], n = (b - a).cross(c - a);
-        if (n.dot(n) > 1e-22)
-          tris.push_back({a, b - a, c - a, (a + b + c) * (1. / 3), m});
+        if (n.dot(n) > 1e-22) {
+          V fn = n.unit();
+          tris.push_back({a, b - a, c - a, (a + b + c) * (1. / 3), m,
+                          idx[0], idx[i - 1], idx[i], fn, fn, fn});
+        }
       }
     }
   }
   if (tris.empty())
     throw runtime_error("empty mesh");
+  if (g_smooth) {
+    // 1) unify winding per connected shell (BFS) so mixed face orientation
+    //    cannot poison normal averaging; global sign is irrelevant because
+    //    shading flips normals toward the ray anyway.
+    vector<V> fn(tris.size());
+    for (size_t t = 0; t < tris.size(); t++)
+      fn[t] = tris[t].e.cross(tris[t].f).unit();
+    auto ekey = [](int x, int y) {
+      return (long long)(x < y ? x : y) << 32 | (unsigned)(x < y ? y : x);
+    };
+    unordered_map<long long, vector<pair<int, int>>> eadj;
+    for (size_t t = 0; t < tris.size(); t++) {
+      int c[3] = {tris[t].ia, tris[t].ib, tris[t].ic};
+      for (int k = 0; k < 3; k++) {
+        int x = c[k], y = c[(k + 1) % 3];
+        eadj[ekey(x, y)].push_back({int(t), x < y ? 1 : -1});
+      }
+    }
+    vector<signed char> sgn(tris.size(), 1), done(tris.size(), 0);
+    vector<int> q;
+    for (size_t t0 = 0; t0 < tris.size(); t0++) {
+      if (done[t0])
+        continue;
+      done[t0] = 1;
+      q.push_back(int(t0));
+      while (!q.empty()) {
+        int t = q.back();
+        q.pop_back();
+        int c[3] = {tris[t].ia, tris[t].ib, tris[t].ic};
+        for (int k = 0; k < 3; k++) {
+          int x = c[k], y = c[(k + 1) % 3];
+          int d1 = x < y ? 1 : -1;
+          for (auto &pr : eadj[ekey(x, y)]) {
+            int t2 = pr.first;
+            if (done[t2])
+              continue;
+            done[t2] = 1;
+            sgn[t2] = (signed char)(-d1 * pr.second * sgn[t]);
+            q.push_back(t2);
+          }
+        }
+      }
+    }
+    for (size_t t = 0; t < tris.size(); t++)
+      if (sgn[t] < 0)
+        fn[t] = fn[t] * (-1.0);
+    // 2) crease-aware vertex normals: merge faces within 70 deg
+    unordered_map<int, vector<int>> adj;
+    for (size_t t = 0; t < tris.size(); t++) {
+      adj[tris[t].ia].push_back(int(t));
+      adj[tris[t].ib].push_back(int(t));
+      adj[tris[t].ic].push_back(int(t));
+    }
+    for (size_t t = 0; t < tris.size(); t++) {
+      int corner[3] = {tris[t].ia, tris[t].ib, tris[t].ic};
+      V *dst[3] = {&tris[t].na, &tris[t].nb, &tris[t].nc};
+      for (int k = 0; k < 3; k++) {
+        V s{0, 0, 0};
+        int cnt = 0;
+        for (int g : adj[corner[k]])
+          if (fn[g].dot(fn[t]) >= 0.342) {   // cos(70 deg)
+            s = s + fn[g];
+            cnt++;
+          }
+        *dst[k] = cnt ? s.unit() : fn[t];
+      }
+    }
+  }
   build(0, tris.size());
   cerr << tris.size() << " triangles\n";
 }
@@ -109,7 +189,8 @@ int main(int argc, char **argv) try {
   vector<Primitive> t;
   vector<Bounds> b;
   for (auto &a : tris)
-    t.push_back({narrow(a.a), narrow(a.e), narrow(a.f), a.mat});
+    t.push_back({narrow(a.a), narrow(a.e), narrow(a.f), a.mat,
+                 narrow(a.na), narrow(a.nb), narrow(a.nc)});
   for (auto &a : nodes)
     b.push_back({narrow({a.lo[0], a.lo[1], a.lo[2]}),
                  narrow({a.hi[0], a.hi[1], a.hi[2]}), a.start, a.end, a.left,
@@ -130,7 +211,8 @@ int main(int argc, char **argv) try {
                 depth,
                 float(span),
                 float(arg(10, -51) * .017453293),
-                float(arg(11, 1))};
+                float(arg(11, 1)),
+                g_smooth ? 1 : 0};
   vector<F> rgb(W * H);
   auto start = chrono::steady_clock::now();
 #ifdef GPU
