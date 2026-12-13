@@ -1,0 +1,113 @@
+"""Phase 5: compile numeric scene data to the shared Metal/CUDA path tracer."""
+from pathlib import Path
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+from graph import Blob, Graph, Transform
+
+ROOT=Path(__file__).resolve().parent
+
+
+def device_code(scene, generate, vec, num):
+    graph=isinstance(scene,Graph)
+    lines=[]
+    objects,balls,materials,lights=[],[],[],[]
+    functions=[]
+    dispatch=[]
+    if graph:
+        lines.append('#define D_GRAPH 1')
+        for c,r,m in scene.materials.values():
+            materials.append([vec(c),num(r),num(m)])
+        for k,v,c,intensity in scene.lights.values():
+            lights.append([vec(v),vec([x*intensity for x in c]),str(int(k=='position'))])
+        entries=scene.flatten()
+    else:
+        materials.append([vec(scene.color),'.36f','0.f'])
+        entries=[(Transform(scene.offset,scale=scene.scale),None,(scene.shape,scene.radius))]
+    for w,mat,data in entries:
+        if isinstance(data,Path):
+            continue
+        slot=list(scene.materials).index(mat) if graph else 0
+        first=len(balls)
+        iso=0
+        if isinstance(data,Blob):
+            radius=max(math.hypot(*p)+math.hypot(*r) for p,r,_,_ in data.balls)
+            iso=data.iso
+            for p,r,e,weight in data.balls:
+                balls.append([vec(p),vec(r),vec(e),num(weight)])
+        else:
+            shape,radius=data
+            source=generate(shape.expression(),(0,0,0),1,radius,(0,0,0))
+            body=source.split('F w=world-fieldCenter;',1)[1]
+            body=re.sub(r'\b(min|max)\(',r'f\1(',body)
+            name='dShape'+str(len(objects))
+            functions.append('FN float '+name+'(F w){'+body)
+            dispatch.append(f'case {len(objects)}:return {name}(p);')
+        rows=[vec(w.rot[j]) for j in range(3)]
+        objects.append([vec(w.offset),*rows,num(w.scale),num(w.scale*radius),str(slot),
+                        str(first),str(len(balls)-first),num(iso)])
+    lines.extend([f'#define D_OBJECTS {len(objects)}',f'#define D_LIGHTS {len(lights)}'])
+    for typ,table in [('Object',objects),('Ball',balls),('Light',lights),('Material',materials)]:
+        lines.append(f'FN D{typ} d{typ}(int i){{switch(i){{')
+        for i,row in enumerate(table):
+            lines.append(f'case {i}:return D{typ}{{'+','.join(row)+'};')
+        lines.append('default:return D'+typ+'{};}}')
+    lines.extend(functions)
+    lines.append('FN float dField(int i,F p){switch(i){'+''.join(dispatch)+'default:return 1e8f;}}')
+    return (ROOT/'device_fields.h').read_text().replace('// INSERT_SCENE','\n'.join(lines))
+
+
+def check_cuda():
+    # Probe without starting a CUDA context. Reserve space for context, kernel
+    # resources and other processes. cuda.cu checks the actual buffers again.
+    device=os.environ.get('CUDA_VISIBLE_DEVICES','0').split(',')[0]
+    if not device or device=='-1':
+        raise RuntimeError('CUDA hidden')
+    free=int(subprocess.check_output(['nvidia-smi','-i',device,'--query-gpu=memory.free',
+                                      '--format=csv,noheader,nounits'],text=True,timeout=6).strip())
+    print(f'CUDA {device} free {free} MiB',file=sys.stderr)
+    if free<3072:
+        raise RuntimeError('CUDA needs at least 3072 MiB free before launch')
+    if not shutil.which('nvcc'):
+        raise RuntimeError('nvcc not found')
+
+
+def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
+    requested=backend or os.getenv('BACKEND','cpu')
+    if requested not in ('cpu','metal','cuda','auto','reference'):
+        raise ValueError('unknown backend '+requested)
+    chosen=('metal' if sys.platform=='darwin' else 'cuda') if requested=='auto' else requested
+    base=['c++','-std=c++17','-O3','-pthread','-I'+str(folder)]
+    exe=folder/'render'
+    def run(cmd):
+        subprocess.run(cmd,check=True)
+    try:
+        if chosen=='cuda': check_cuda()
+        if chosen=='metal' and sys.platform!='darwin':raise RuntimeError('Metal requires macOS')
+        if chosen!='cpu':
+            (folder/'device.inc').write_text(device_code(scene,generate,vec,num))
+            obj=folder/'host.o'
+            run(base+['-DALAYA_SDF','-DGPU','-c','render.cpp','-o',obj])
+            if chosen=='metal':
+                run(base+['-DALAYA_ACCEL','-fobjc-arc','metal.mm',obj,'-framework','Metal',
+                          '-framework','Foundation','-o',exe])
+            elif chosen=='cuda':
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL','-arch=native',
+                     '-I'+str(folder),'cuda.cu',obj,'-o',exe])
+            else:
+                run(base+['device_reference.cpp',obj,'-o',exe])
+            subprocess.run([exe,*args],env={**os.environ,'ALAYA_METAL_SCENE':str(folder/'device.inc')},check=True)
+    except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
+        if strict or chosen=='reference' or os.getenv('ALAYA_STRICT_GPU')=='1':
+            raise
+        print(f'{chosen} unavailable ({exc}), falling back to CPU',file=sys.stderr)
+        chosen='cpu'
+    if chosen=='cpu':
+        run(base+['-DALAYA_SDF','render.cpp','-o',exe])
+        run([exe,*args])
+    print('Alaya backend='+chosen,file=sys.stderr)
+    return chosen

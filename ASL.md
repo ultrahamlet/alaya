@@ -1,0 +1,139 @@
+# Alaya Scene Language v0.1 — Phase 2A
+
+## 再現手順
+
+Alaya-Mac 直下で実行する。Python 3.9 以降と C++17 コンパイラが必要。
+五重塔の build/tower.obj がない場合は先に Node.js を用意し
+`BACKEND=cpu ./alaya build 96 1` で生成する。
+
+```sh
+./alaya examples/Hybrid.alaya build/Hybrid31.png
+```
+
+カエルの形状はシーンに含まれる。元の SSQ と SQM 実行ファイルは不要。
+五重塔の OBJ は外部参照なので、配布時は一緒に渡す。
+
+## 最小例
+
+```lisp
+(scene (version 0.1)
+  (camera (yaw 8) (elevation 8) (target 5.3) (span 18.6))
+  (sun 42)
+  (render (height 480) (spp 4) (depth 2))
+  (object "ball"
+    (offset 0 0 5.2) (scale 1) (radius 9) (color 0.1 0.42 0.22)
+    (sdf (sphere (radius 3)))))
+```
+
+## 仕様
+
+UTF-8 の S 式。セミコロンから行末まではコメント。文字列は JSON 形式の
+二重引用符とエスケープを使う。最上位は scene 1 個。version は 0.1。
+mesh 以外は必須で、同名フィールドの重複は不可。数値は有限値を使う。
+関数呼び出し、変数、任意コードの実行は扱わない。
+
+| フィールド | 意味 |
+|---|---|
+| camera | 原点上の高さ target を注視。yaw と elevation は度。span は正の画角制御値で、カメラ距離はその 2.2 倍 |
+| sun | 太陽の方位角（度） |
+| render | height は 32〜4096 px、幅は高さの 3/4 を切り捨てる。spp は 1〜4096、depth は 0〜12 の整数 |
+| mesh | 任意の OBJ 1 個。`(mesh "../build/tower.obj")` のようにシーンの場所を基準に解決する |
+| object | 名前付き SDF 1 個。ローカル座標 (x,y,z) を (-x,-z,y) に変換し、正の scale を掛けてワールド座標の offset を加算する |
+| radius | オブジェクトのローカル原点を中心とする境界球半径。形状全体が入る正の値を指定する。小さいと形状が欠ける |
+| color | 非負の線形 RGB。SDF 全体で 1 色 |
+| sdf | 形状木 1 個。対応演算と引数は README の Phase 1 一覧を参照 |
+
+## SSQ から変換
+
+```sh
+./alaya sdf /Users/user/sqm/sdfmodeler/examples/frog.ssq build/converted.alaya \
+  --object frog --mesh build/tower.obj --offset 1 12 4.7 --scale .8 \
+  --target 14 --span 41 --yaw 20 --sun -35 --height 960 --spp 48
+./alaya build/converted.alaya build/converted.png
+./alaya build/converted.alaya build/copy.alaya
+```
+
+CLI の相対パスはプロジェクト直下を基準とする。SSQ からは選択した
+オブジェクトの SDF 形状のみを読む。カメラ、色、ライト、配置は Phase 1 の
+既定値または変換時の引数を使う。既存 SSQ の水面、シェーダー、他オブジェクト
+は移行されない。.alaya 入力ではファイル内の設定を編集する。
+
+## 実装と確認
+
+scene_ir.py の不変データクラス Scene、Shape、Camera、Render が両形式の
+共通中間表現。SDF は演算、数値パラメータ、子ノードを保持する。
+sdf_render.py が CPU 用の C++ 距離関数を生成する。シーンの再保存では
+コメントと元の字下げは保存しない。GPU と MCP 対応は範囲外。
+
+```sh
+python3 test_scene.py
+python3 test_sdf.py
+```
+
+## v0.2 — Phase 2B（CPU）
+
+```sh
+./alaya examples/Studio.alaya build/Studio.png
+./alaya examples/Studio.alaya build/copy.alaya
+python3 test_graph.py
+```
+
+先頭を `(scene (version 0.2) …)` にする。v0.1 と SSQ の従来経路も利用可能。
+v0.2 は Z 上向き。カメラと render は各1個、light と描画対象は各1個以上。
+名前はシーン全体で一意にする。完全な作例は [Studio.alaya](examples/Studio.alaya)。
+
+| 要素 | 意味 |
+|---|---|
+| camera | from は視点、at は注視点、up は上方向、fov は垂直画角（度）。up と視線は平行にしない |
+| render | v0.1 と同じ height、spp、depth。縦横比は幅 3 対 高さ 4 |
+| light | direction は光が進む向き。position を指定すると距離の二乗に反比例する点光源。どちらか一方と color、intensity を指定。既存の天空光も有効 |
+| material | color は線形 RGB、roughness は 0.02〜1、metallic は 0〜1 |
+| object | sdf または mesh を1個指定。SDF は material が必須。境界球 radius は既定 9。OBJ は material を省くと従来の m 番号を使う |
+| group | children に子の名前を列挙。親を複数持つ配置とループは禁止 |
+| instance | source に object 名を指定。元の形状と材質を参照し、配置は独立。material を上書き可能。元の object 自体も描画する |
+
+object、instance、group はローカル座標で正の一様 scale、rotate（度、X→Y→Z）、
+offset の順に適用し、親の変換を合成する。SDF 内部は v0.1 と同じ軸変換を先に適用。
+同じ SDF には共通の C++ 評価関数を生成する。OBJ は配置ごとに三角形に展開して
+単一 BVH を構築するため、大量配置時にはメモリが増える。SDF は配置ごとに境界球を検査する。
+光源とカメラはワールド座標。SSQ の全シーン自動変換、GPU、MCP は未対応。
+
+## v0.3 — Alaya 3.2 Phase 3（CPU）
+
+v0.2 の全要素に加え、object の形状として blob を指定できる。
+[作例](examples/Fusion.alaya) は台座が OBJ、リングが SDF、青緑の部分が Blob。
+
+```sh
+./alaya examples/Fusion.alaya build/Fusion.png
+python3 test_blob.py
+```
+
+```lisp
+(object "flow" (material "aqua")
+  (blob (iso 1)
+    (ball (pos 0 0 1) (scale 2 2 1) (super 4 4 2) (weight 3))
+    (ball (pos 0 0 2) (scale 1 1 1.8) (weight 3))))
+```
+
+- 同じ blob 内で各 ball の密度を加算し、正の iso に等しい面を描く。
+  object や instance を分けると相互に融合しない。材質は object 単位。
+- pos はローカル Z 上向き座標。scale は密度の影響が及ぶ各軸の正の半径で、
+  見える表面の半径とは異なる。weight は負でもよい。super は軸ごとの指数
+  （2〜16、既定 2 2 2）。回転と一様拡縮は object / group 単位で適用する。
+- q を各軸の正規化距離の絶対値を指数乗した総和とすると、q が 1 未満で
+  weight × (1−q)² × (1−4q/9)、それ以外で 0 になる。
+- 八分木で候補を絞り、レイ区間の密度の上下限を使って交差を探索する。
+  交差の幅がワールド座標で 0.000025 より薄い場合や接線では取りこぼし得る。
+  法線は密度勾配から求める。旧 SQM の blob、threshold、group、no-blend、
+  deform の自動インポートは未対応。
+
+## Phase 4C の凸多面体変換
+
+SDF に `(plane (normal 1 0 0) (distance 1))` を追加。
+法線を正規化した後の内積から distance を引き、負側を内部とする。
+凸多面体は複数の半空間の intersection で表す。辺や頂点の外側では
+距離の下界となる。単独の無限平面はオブジェクト境界球で切れるため、
+この形式は閉じた多面体の構成要素として利用する。
+
+Sculta の履歴は OBJ 冒頭の `# AlayaSculta1` コメントに JSON で保持する。
+通常の描画は頂点と面を使用し、明示的な再編集時に生成式を評価する。

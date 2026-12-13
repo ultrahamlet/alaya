@@ -13,7 +13,7 @@ using namespace metal;
 #else
 #define DEV
 #define LOCAL
-#define FN inline
+#define FN static inline
 #endif
 struct F {
   float x, y, z;
@@ -59,11 +59,19 @@ struct Hit {
   float dist;
   float u, v;     // barycentric weights of e and f at the hit point
 };
+#ifdef ALAYA_DEVICE
+#include "device.inc"
+#elif defined(ALAYA_SDF)
+#include "sdf.hpp"
+#endif
 // Balanced median splits keep traversal depth below 48.
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
   Hit hit = {-1, maxT};
   int stack[48];
   int size = 1;
+#ifdef ALAYA_SDF
+  if (!g.b) size = 0;
+#endif
   stack[0] = 0;
   F inv = {recip(d.x), recip(d.y), recip(d.z)};
   while (size) {
@@ -101,7 +109,13 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
       }
     }
   }
+#ifdef ALAYA_DEVICE
+  return dTrace(o,d,hit,shadow);
+#elif defined(ALAYA_SDF)
+  return march(o,d,hit);
+#else
   return hit;
+#endif
 }
 FN float hash3(F v) {
   unsigned h = unsigned(int(v.x)) * 1597334677u ^
@@ -211,6 +225,23 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
     }
     F p = o + d * hit.dist, n = {0, 0, 1};
     int m = 10;
+#ifdef ALAYA_DEVICE
+    if(hit.index==2147483647){
+      n=dNormal(int(hit.u),p);
+      if(dp(n,d)>0)n=n*(-1.f);
+      m=11;
+    } else
+#elif defined(ALAYA_SDF)
+    if(hit.index==sdfIndex){
+#ifdef ALAYA_GRAPH
+      n=hit.v ? blobFields[int(hit.u)].normal(p) : fieldNormal(p,int(hit.u));
+#else
+      n=fieldNormal(p);
+#endif
+      if(dp(n,d)>0) n=n*(-1.f);
+      m=11;
+    } else
+#endif
     if (hit.index >= 0) {
       Primitive t = g.t[hit.index];
       if (cam.smooth)
@@ -222,15 +253,49 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       m = t.m;
     }
     Mat a = surface(m, p, n, cam.textureStrength);
+#ifdef ALAYA_DEVICE
+    if(m>=11){
+      DMaterial mat=dMaterial(m==11?dObject(int(hit.u)).slot:m-12);
+      a={mat.color,mat.rough,mat.metal};
+    }
+#elif defined(ALAYA_SDF)
+#ifdef ALAYA_GRAPH
+    if(m==11 || m>=12){
+      int slot=m-12;
+      if(m==11) slot=hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
+      GraphMat mat=palette[slot];
+      a={mat.color,mat.rough,mat.metal};
+    }
+#else
+    if(m==11) a={fieldColor,.36f,0.f};
+#endif
+#endif
     F v = d * (-1.f);
     o = p + n * .00045f;
     float prob = .13f + .72f * a.metallic;
     float u = rand01(s), phi = rand01(s) * 6.2831853f;
+#if defined(ALAYA_GRAPH) || defined(D_GRAPH)
+#ifdef D_GRAPH
+    for(int li=0;li<D_LIGHTS;li++){
+      DLight light=dLight(li);
+#else
+    for(const Emitter &light:emitters){
+#endif
+      F delta=light.point ? light.v-o : light.v*(-1.f);
+      float r2=fmax(dp(delta,delta),1e-8f);
+      F l=norm(delta);
+      float end=light.point ? sqrt(r2) : 1e8f;
+      if(dp(n,l)>0 && intersectScene(g,o,l,end,true).index<0)
+        result=result+energy*evaluateBSDF(a,n,v,l,prob).weight*
+               light.power*(light.point ? 1.f/r2 : 1.f);
+    }
+#else
     F l = sampleAxis(sunDir, 1 - .00024f * u, phi);
     if (dp(n, l) > 0 && intersectScene(g, o, l, 150, true).index < 0) {
       result = result + energy * evaluateBSDF(a, n, v, l, prob).weight *
                             F{5.5f, 4.51f, 3.42f};
     }
+#endif
     u = rand01(s);
     phi = rand01(s) * 6.2831853f;
     if (rand01(s) < prob) {

@@ -3,6 +3,9 @@
 #include <stdexcept>
 #include <vector>
 using namespace std;
+#ifdef ALAYA_ACCEL
+#define ALAYA_DEVICE 1
+#endif
 #include "path.h"
 __global__ void launch(Scene g, Camera c, F *rgb, int start) {
   int j = int(blockIdx.x * blockDim.x + threadIdx.x);
@@ -20,6 +23,11 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   Primitive *tr;
   Bounds *bo;
   F *out;
+  size_t freeBytes,totalBytes;
+  check(cudaMemGetInfo(&freeBytes,&totalBytes));
+  size_t buffers=t.size()*sizeof(Primitive)+b.size()*sizeof(Bounds)+rgb.size()*sizeof(F);
+  if(freeBytes<buffers+(size_t(2048)<<20))
+    throw runtime_error("CUDA reserve: insufficient free VRAM");
   check(cudaMalloc(&tr, t.size() * sizeof(Primitive)));
   check(cudaMalloc(&bo, b.size() * sizeof(Bounds)));
   check(cudaMalloc(&out, rgb.size() * sizeof(F)));

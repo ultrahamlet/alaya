@@ -53,7 +53,7 @@ int build(int start, int end) {
   }
   return k;
 }
-void load(string path) {
+void load(string path,bool defer=false) {
   ifstream f(path);
   vector<V> vs;
   string line;
@@ -168,6 +168,7 @@ void load(string path) {
       }
     }
   }
+  if(defer) return;
   build(0, tris.size());
   cerr << tris.size() << " triangles\n";
 }
@@ -185,7 +186,39 @@ int main(int argc, char **argv) try {
   int H = arg(3, 800), W = 3 * H / 4, spp = arg(4, 16), depth = arg(9, 2);
   if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
     throw runtime_error("settings");
-  load(argv[1]);
+#ifdef ALAYA_GRAPH
+  if(size_t(argc)!=13+placements.size()) throw runtime_error("mesh arguments");
+  vector<Tri> combined;
+  for(size_t i=0;i<placements.size();++i){
+    auto &tr=placements[i];
+    g_smooth=false;
+    tris.clear();
+    load(argv[13+i],true);
+    auto rotate=[&](V p){
+      F f=tr.rotate(narrow(p));
+      return V{f.x,f.y,f.z};
+    };
+    V offset{tr.offset.x,tr.offset.y,tr.offset.z};
+    for(auto &a:tris){
+      a.a=rotate(a.a)*tr.scale+offset;
+      a.e=rotate(a.e)*tr.scale;
+      a.f=rotate(a.f)*tr.scale;
+      a.center=rotate(a.center)*tr.scale+offset;
+      a.na=rotate(a.na); a.nb=rotate(a.nb); a.nc=rotate(a.nc);
+      if(tr.material>=0) a.mat=12+tr.material;
+      combined.push_back(a);
+    }
+  }
+  tris.swap(combined);
+  vector<Tri>().swap(combined);
+  g_smooth=true;
+  if(!tris.empty()) build(0,tris.size());
+#else
+#ifdef ALAYA_SDF
+  if(string(argv[1])!="-")
+#endif
+    load(argv[1]);
+#endif
   vector<Primitive> t;
   vector<Bounds> b;
   for (auto &a : tris)
@@ -213,9 +246,21 @@ int main(int argc, char **argv) try {
                 float(arg(10, -51) * .017453293),
                 float(arg(11, 1)),
                 g_smooth ? 1 : 0};
+#ifdef ALAYA_GRAPH
+  cam.eye=eyeG;
+  cam.front=norm(eyeG-aimG);
+  F horizontal=norm(cp(upG,cam.front));
+  cam.right=horizontal*lensScale;
+  cam.up=cp(cam.front,horizontal)*lensScale;
+#endif
   vector<F> rgb(W * H);
   auto start = chrono::steady_clock::now();
 #ifdef GPU
+  // Empty BVH leaf for scenes made entirely of implicit surfaces.
+  if(b.empty()){
+    b.push_back({{-1,-1,-1},{1,1,1},0,0,-1,-1});
+    t.push_back({});
+  }
   gpuRun(t, b, cam, rgb);
 #else
   atomic<int> row{0};
@@ -226,7 +271,7 @@ int main(int argc, char **argv) try {
       if (y >= H)
         return;
       for (int j = y * W; j < (y + 1) * W; j++)
-        rgb[j] = renderPixel({t.data(), b.data()}, cam, j, 0, spp);
+        rgb[j] = renderPixel({t.data(), b.empty()?nullptr:b.data()}, cam, j, 0, spp);
     }
   };
   for (unsigned i = 0; i < clamp(thread::hardware_concurrency(), 1u, 12u); i++)

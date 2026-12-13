@@ -1,0 +1,88 @@
+(scene (version 0.1)
+  (camera (yaw 20) (elevation 8) (target 14) (span 41))
+  (sun -35)
+  (render (height 960) (spp 48) (depth 2))
+  (mesh "../build/tower.obj")
+  (object "frog"
+    (offset 1 12 4.7) (scale 0.8)
+    (radius 9) (color 0.1 0.42 0.22)
+    (sdf
+      (rotate (deg 0 180 0)
+        (rotate-mat 1 0 0 0 0 1 0 -1 0
+          (union
+            (smooth-subtract (k 0.05)
+              (translate (t 0 0.493172 3.01572)
+                (ellipsoid (center 0 0 0) (radii 1.99929 1.97652 1.28)))
+              (translate (t 0 -0.876456 3.01572)
+                (ellipsoid (center 0 0 0) (radii 1.33164 1.29976 0.572888))))
+            (union
+              (mirror (normal -1 0 0)
+                (smooth-subtract (k 0.05)
+                  (translate (t 1.23772 0.467108 4.0436)
+                    (ellipsoid (center 0 0 0) (radii 0.625824 0.357147 0.8914)))
+                  (translate (t 1.186 0.2179 4.0436)
+                    (ellipsoid (center 0 0 0) (radii 0.4139 0.357147 0.66314)))))
+              (union
+                (mirror (normal -1 0 0)
+                  (translate (t 1.23772 0.467108 4.0436)
+                    (ellipsoid (center 0 0 0) (radii 0.39685 0.357147 0.507432))))
+                (union
+                  (translate (t 0 0.951508 0.05504)
+                    (ellipsoid (center 0 0 0) (radii 1.72792 1.4785 2.16554)))
+                  (translate (t 0 0.493172 3.01572)
+                    (mirror (normal -1 0 0)
+                      (union
+                        (rotate-mat 1 0 0 0 0 1 0 -1 0
+                          (translate (t 1.67 2.32 0)
+                            (rotate-mat 2.67949e-08 1 0 -1 2.67949e-08 0 0 0 1
+                              (smooth-union (k 0.12)
+                                (capsule (a 0 0 0) (b 0 1.6905 0) (radius 0.383695))
+                                (translate (t 0 2.03 0)
+                                  (rotate-mat 2.67949e-08 1 0 -1 2.67949e-08 0 0 0 1
+                                    (smooth-union (k 0.12)
+                                      (capsule (a 0 0 0) (b 0 1.44445 0) (radius 0.383695))
+                                      (translate (t 0 1.83 0)
+                                        (smooth-union (k 0.12)
+                                          (capsule (a 0 0 0) (b 0 0.319634 0) (radius 0.47))
+                                          (smooth-union (k 0.12)
+                                            (translate (t 0 0.73 0)
+                                              (capsule (a 0 0 0) (b 0 1.21 0) (radius 0.147221)))
+                                            (smooth-union (k 0.12)
+                                              (translate (t -0.25 0.82 0)
+                                                (rotate-mat 0.866025 -0.5 0 0.5 0.866025 0 0 0 1
+                                                  (capsule (a 0 0 0) (b 0 0.93 0) (radius 0.15))))
+                                              (smooth-union (k 0.12)
+                                                (translate (t 0.28 0.59 0)
+                                                  (rotate-mat 0.939693 0.34202 0 -0.34202 0.939693 0 0 0 1
+                                                    (capsule (a 0 0 0) (b 0 0.93 0) (radius 0.15))))
+                                                (translate (t 0.13 0.03 0)
+                                                  (rotate-mat 0.652231 0.758021 0 -0.758021 0.652231 0 0 0 1
+                                                    (capsule (a 0 0 0) (b 0 0.93 0) (radius 0.15))))))))))))))))
+                        (rotate-mat 1 0 0 0 0 1 0 -1 0
+                          (translate (t 0.82 4.86 0)
+                            (rotate-mat 0.281538 0.95955 0 -0.95955 0.281538 0 0 0 1
+                              (smooth-union (k 0.12)
+                                (capsule (a 0 0 0) (b 0 1.6905 0) (radius 0.383695))
+                                (translate (t 0 2.2 0)
+                                  (rotate-mat 0.951056 -0.309018 0 0.309018 0.951056 0 0 0 1
+                                    (smooth-union (k 0.12)
+                                      (capsule (a 0 0 0) (b 0 1.44445 0) (radius 0.383695))
+                                      (translate (t 0 1.99 0)
+                                        (smooth-union (k 0.12)
+                                          (capsule (a 0 0 0) (b 0 0.319634 0) (radius 0.477884))
+                                          (smooth-union (k 0.12)
+                                            (translate (t 0 0.53 0)
+                                              (rotate-mat 1 0 0 0 0.766045 0.642788 0 -0.642788 0.766045
+                                                (capsule (a 0 0 0) (b 0 1.13 0) (radius 0.147221))))
+                                            (smooth-union (k 0.12)
+                                              (translate (t 0.09 0.51 0)
+                                                (rotate-mat 0.866025 0.5 0 -0.469846 0.813798 0.34202 0.17101 -0.296198 0.939693
+                                                  (capsule (a 0 0 0) (b 0 1 0) (radius 0.15))))
+                                              (smooth-union (k 0.12)
+                                                (translate (t 0.32 0.31 0)
+                                                  (rotate-mat 0.766045 0.642788 0 -0.633022 0.754407 0.173648 0.111619 -0.133022 0.984808
+                                                    (capsule (a 0 0 0) (b 0 0.93 0) (radius 0.15))))
+                                                (translate (t 0.19 0.49 0)
+                                                  (rotate-mat 0.505883 -0.862602 0 0.862602 0.505883 0 0 0 1
+                                                    (capsule (a 0 0 0) (b 0 0.93 0) (radius 0.15)))))))))))))))))))))))))))
+)

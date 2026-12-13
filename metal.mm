@@ -17,6 +17,13 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
                                                  error:&err];
     if (!src)
       throw runtime_error("path.h missing");
+#ifdef ALAYA_ACCEL
+    NSString *fields = [NSString stringWithContentsOfFile:NSProcessInfo.processInfo.environment[@"ALAYA_METAL_SCENE"]
+                     encoding:NSUTF8StringEncoding error:&err];
+    if(!fields) throw runtime_error("missing Metal scene");
+    src = [@"#define ALAYA_DEVICE 1\n" stringByAppendingString:
+        [src stringByReplacingOccurrencesOfString:@"#include \"device.inc\"" withString:fields]];
+#endif
     src = [src stringByAppendingString:
                    @"\nkernel void alaya(device const Primitive* t "
                    @"[[buffer(0)]],device const Bounds* b "

@@ -1,0 +1,265 @@
+"""Alaya v0.2 scene graph, with local XYZ rotations and uniform scales."""
+from dataclasses import dataclass
+from pathlib import Path
+import json, math, os
+from scene_ir import shape, Shape, Render
+
+def xyz(v):
+    x,y,z=map(float,v)
+    if not all(map(math.isfinite,(x,y,z))):
+        raise ValueError('nonfinite vector')
+    return x,y,z
+
+def scalar(v):
+    x,=v
+    x=float(x)
+    if not math.isfinite(x):
+        raise ValueError('nonfinite number')
+    return x
+
+def prop(items, mandatory, optional=''):
+    d={}
+    for k,*v in items:
+        if k in d or k not in (mandatory+' '+optional).split():
+            raise ValueError('unknown or duplicate '+k)
+        d[k]=v
+    if set(mandatory.split())-d.keys():
+        raise ValueError('missing field in '+mandatory)
+    return d
+
+def one(v):
+    x,=v
+    return x
+
+def dot(a,b):
+    return sum(x*y for x,y in zip(a,b))
+
+def mul(m,v):
+    return tuple(dot(row,v) for row in m)
+
+def rotation(deg):
+    x,y,z=map(math.radians,deg)
+    a,b,c=map(math.cos,(x,y,z))
+    i,j,k=map(math.sin,(x,y,z))
+    return ((c*b,c*j*i-k*a,c*j*a+k*i),(k*b,k*j*i+c*a,k*j*a-c*i),(-j,b*i,b*a))
+
+ZERO=(0,0,0)
+
+@dataclass(frozen=True)
+class Transform:
+    offset: tuple=ZERO
+    rot: tuple=rotation(ZERO)
+    scale: float=1
+
+    def compose(self,local):
+        t=tuple(x+self.scale*y for x,y in zip(self.offset,mul(self.rot,local.offset)))
+        m=tuple(tuple(dot(row,col) for col in zip(*local.rot)) for row in self.rot)
+        return Transform(t,m,self.scale*local.scale)
+
+@dataclass(frozen=True)
+class Blob:
+    iso: float
+    balls: tuple
+
+    @classmethod
+    def parse(cls,items):
+        iso=None
+        balls=[]
+        for key,*args in items:
+            if key=='iso' and iso is None:
+                iso=scalar(args)
+            elif key=='ball':
+                a=prop(args,'pos scale weight','super')
+                axes=xyz(a['scale'])
+                power=xyz(a.get('super',(2,2,2)))
+                if min(axes)<=0 or min(power)<2 or max(power)>16:
+                    raise ValueError('invalid ball axes or powers')
+                balls.append((xyz(a['pos']),axes,power,scalar(a['weight'])))
+            else:
+                raise ValueError('unknown or duplicate blob parameter')
+        if not balls or iso is None or iso<=0:
+            raise ValueError('blob needs balls and positive iso')
+        return cls(iso,tuple(balls))
+
+
+@dataclass
+class Graph:
+    camera: tuple
+    render: Render
+    materials: dict
+    lights: dict
+    nodes: dict
+    version: str="0.2"
+
+    def flatten(self):
+        def visit(name,parent,active):
+            if name in active or name not in self.nodes:
+                raise ValueError('cyclic or missing node '+name)
+            kind,props=self.nodes[name]
+            pos,deg,s,material,data=props
+            world=parent.compose(Transform(pos,rotation(deg),s))
+            if kind=='group':
+                for child in data:
+                    yield from visit(child,world,active|{name})
+            else:
+                if kind=='instance':
+                    if data not in self.nodes or self.nodes[data][0]!='object':
+                        raise ValueError('instance needs object '+data)
+                    original=self.nodes[data][1]
+                    material=material or original[3]
+                    data=original[4]
+                if material not in self.materials and not (material is None and isinstance(data,Path)):
+                    raise ValueError('missing material for '+name)
+                yield world,material,data
+        children={c for k,p in self.nodes.values() if k=='group' for c in p[4]}
+        seen=set()
+        for k,p in self.nodes.values():
+            if k=='group':
+                for child in p[4]:
+                    if child in seen: raise ValueError('multiple parents '+child)
+                    seen.add(child)
+        # A disconnected cycle has no root, so check all parent chains as well.
+        parents={c:n for n,(k,p) in self.nodes.items() if k=='group' for c in p[4]}
+        for n in parents:
+            chain=set()
+            while n in parents:
+                if n in chain: raise ValueError('parent cycle')
+                chain.add(n)
+                n=parents[n]
+        for n in self.nodes:
+            if n not in children:
+                yield from visit(n,Transform(),set())
+
+
+def read_graph(root,path):
+    mats,lights,nodes={},{},{}
+    cam=cfg=None
+    for kind,*parts in root[2:]:
+        if kind=='camera' and cam is None:
+            p=prop(parts,'from at up fov')
+            eye,at,up=(xyz(p[k]) for k in ('from','at','up'))
+            fov=scalar(p['fov'])
+            d=tuple(a-b for a,b in zip(eye,at))
+            if not 0<fov<179 or dot(d,d)*dot(up,up)-dot(d,up)**2<1e-12:
+                raise ValueError('invalid camera basis or FOV')
+            cam=eye,at,up,fov
+            continue
+        if kind=='render' and cfg is None:
+            p=prop(parts,'height spp depth')
+            cfg=Render(**{k:int(one(v)) for k,v in p.items()})
+            if not (32<=cfg.height<=4096 and 1<=cfg.spp<=4096 and 0<=cfg.depth<=12):
+                raise ValueError('render limits')
+            continue
+        name,*items=parts
+        if not isinstance(name,str) or not name or name in mats or name in lights or name in nodes:
+            raise ValueError('invalid or duplicate name')
+        if kind=='material':
+            p=prop(items,'color roughness metallic')
+            c,r,m=xyz(p['color']),scalar(p['roughness']),scalar(p['metallic'])
+            if min(c)<0 or not 0.02<=r<=1 or not 0<=m<=1:
+                raise ValueError('invalid material')
+            mats[name]=c,r,m
+        elif kind=='light':
+            p=prop(items,'color intensity','position direction')
+            key,=set(p)&{'position','direction'}
+            v,c,i=xyz(p[key]),xyz(p['color']),scalar(p['intensity'])
+            if min(c)<0 or i<0 or (key=='direction' and not dot(v,v)):
+                raise ValueError('invalid light')
+            lights[name]=key,v,c,i
+        elif kind in ('object','instance','group'):
+            required={'instance':'source','group':'children','object':''}[kind]
+            opt={'instance':'material','group':'','object':'material sdf mesh radius blob'}[kind]
+            p=prop(items,required,'offset rotate scale '+opt)
+            s=scalar(p.get('scale',[1]))
+            if s<=0: raise ValueError('invalid scale')
+            if kind=='object':
+                if 'blob' in p:
+                    if root[1][1]!='0.3' or {'mesh','sdf','radius'} & p.keys():
+                        raise ValueError('blob requires v0.3 and exclusive geometry')
+                    data=Blob.parse(p['blob'])
+                elif 'sdf' in p and 'mesh' not in p:
+                    r=scalar(p.get('radius',[9]))
+                    if r<=0: raise ValueError('invalid bound')
+                    data=shape(one(p['sdf'])),r
+                elif 'mesh' in p and 'sdf' not in p and 'radius' not in p:
+                    data=(path.parent/one(p['mesh'])).resolve()
+                else: raise ValueError('expected mesh or sdf')
+            elif kind=='group':
+                data=tuple(p['children'])
+            else:
+                data=one(p['source'])
+            nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
+                              one(p.get('material',[None])),data)
+        else: raise ValueError('unknown field '+kind)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1])
+    if not cam or not cfg or not lights or not list(graph.flatten()):
+        raise ValueError('expected camera, render, lights and objects')
+    return graph
+
+
+def write_graph(g,path):
+    quote=json.dumps
+    def v(t): return ' '.join(map(str,t))
+    def expr(t):
+        if isinstance(t,list): return '('+' '.join(map(expr,t))+')'
+        return str(t)
+    eye,at,up,f=g.camera
+    r=g.render
+    lines=[f'(scene (version {g.version})',f'  (camera (from {v(eye)}) (at {v(at)}) (up {v(up)}) (fov {f}))',
+           f'  (render (height {r.height}) (spp {r.spp}) (depth {r.depth}))']
+    for name,(c,b,m) in g.materials.items():
+        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}))')
+    for name,(k,a,c,i) in g.lights.items():
+        lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')
+    for name,(kind,(pos,deg,s,mat,data)) in g.nodes.items():
+        line=f'  ({kind} {quote(name)} (offset {v(pos)}) (rotate {v(deg)}) (scale {s})'
+        if mat: line+=f' (material {quote(mat)})'
+        if kind=='group': line+=' (children '+' '.join(map(quote,data))+')'
+        elif kind=='instance': line+=f' (source {quote(data)})'
+        elif isinstance(data,Blob):
+            line+=f' (blob (iso {data.iso})'
+            for pos,axes,power,weight in data.balls:
+                line+=f'\n    (ball (pos {v(pos)}) (scale {v(axes)}) (super {v(power)}) (weight {weight}))'
+            line+=')'
+        elif isinstance(data,Path): line+=' (mesh '+quote(os.path.relpath(data,path.parent))+')'
+        else: line+=f' (radius {data[1]}) (sdf {expr(data[0].expression())})'
+        lines.append(line+')')
+    path.write_text('\n'.join(lines)+'\n)\n')
+
+
+def compile_graph(g,generate,vec,num):
+    """Generate only validated numeric literals. Pass paths as separate argv entries."""
+    lines=['#define ALAYA_GRAPH 1']
+    meshes,fields,assets=[],[],{}
+    def table(typ,name,rows):
+        lines.append(f'const vector<{typ}> {name}={{'+',\n'.join(rows)+'};')
+    table('GraphMat','palette',['{'+vec(c)+','+num(r)+','+num(m)+'}' for c,r,m in g.materials.values()])
+    table('Emitter','emitters',['{'+vec(a)+','+vec([x*i for x in c])+','+str(int(k=='position'))+'}'
+                              for k,a,c,i in g.lights.values()])
+    eye,at,up,fov=g.camera
+    lines.append(f'const F eyeG={vec(eye)}, aimG={vec(at)}, upG={vec(up)};')
+    lines.append('const float lensScale='+num(4.4*math.tan(math.radians(fov/2)))+';')
+    paths=[]
+    blobs=[]
+    for w,mat,data in g.flatten():
+        idx=list(g.materials).index(mat) if mat else -1
+        tr='{'+','.join([vec(w.offset),*(vec(row) for row in w.rot),num(w.scale),str(idx)])+'}'
+        if isinstance(data,Blob):
+            balls=['{'+','.join((vec(pos),vec(axes),vec(power),num(weight)))+'}'
+                   for pos,axes,power,weight in data.balls]
+            blobs.append('{'+tr+','+num(data.iso)+',{'+','.join(balls)+'}}')
+        elif isinstance(data,Path):
+            if not data.is_file(): raise FileNotFoundError(data)
+            paths.append(data)
+            meshes.append(tr)
+        else:
+            if data not in assets:
+                ns='asset'+str(len(assets))
+                assets[data]=ns
+                body=generate(data[0].expression(),ZERO,1,data[1],ZERO)
+                lines.append('namespace '+ns+'{\n'+body+'}')
+            fields.append('{'+tr+','+num(w.scale*data[1])+','+assets[data]+'::field}')
+    table('Placement','placements',meshes)
+    table('BlobField','blobFields',blobs)
+    table('Implicit','implicits',fields)
+    return '\n'.join(lines)+'\n',paths

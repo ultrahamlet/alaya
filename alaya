@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")"
 source env.sh
+if [[ ${1:-} == modeler ]]; then shift; exec python3 modeler_server.py "$@"; fi
 if [[ ${1:-} == mcp ]]; then exec python3 server.py; fi
+if [[ ${1:-} == *.alaya ]]; then exec python3 sdf_render.py "$@"; fi
+if [[ ${1:-} == sdf ]]; then shift; exec python3 sdf_render.py "$@"; fi
 export BACKEND="${BACKEND:-$(cat backend 2>/dev/null || echo cpu)}"
 exec python3 run.py "$@"
