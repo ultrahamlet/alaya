@@ -1,0 +1,53 @@
+# Phase 6 · Alaya 4.0 preview
+
+Alaya v0.2 / v0.3 のS式を利用。既存の五重塔用3ツールも維持。
+
+| MCP | 操作 |
+|---|---|
+| alaya_scene_create | template に Radio、Studio、Fusion または source にシーン全文を指定 |
+| alaya_scene_read | id でソースを取得。省略すると直近20件のIDを取得 |
+| alaya_scene_edit | id と changes または source で別の版を作成 |
+| alaya_solid | Sculta-Pipeで部品を追加、変更 |
+| alaya_scene_render | PNGと色の統計を返す。compare に同じ解像度の render_id を指定すると平均絶対差も返す |
+| alaya_scene_export | サーバー上の build/agent/シーンID/Scene.zip に保存 |
+
+変更後は返された新しいidを使う。旧版を再編集して分岐できる。例は以下の通り。
+
+```json
+{"id":"0123456789abcdef","changes":[{"target":"enamel","field":"color","values":[0.87,0.73,0.49]}]}
+```
+
+## ローカル
+
+Python 3.10以降、C++17、Node.jsを使用。リポジトリ直下で実行する。
+
+```bash
+./alaya mcp
+```
+
+llamAmpere が同じホストの 127.0.0.1:8080 で起動中の場合は次のコマンドで自動操作できる。
+
+```bash
+./alaya agent 'Radioのenamelをアイボリーに編集して描画し、ZIPに保存'
+```
+
+最大12操作、CPU描画3回、各640px高・16sppまで。通常は数値で評価する。画像入力対応モデルのみ agent の後に --vision を追加する。MCPで直接接続する場合はこの回数制限は適用されない。信頼するローカル利用者に限定する。履歴と画像は自動削除されない。
+
+## 183番
+
+Mac側で build/tower.obj がなければ BACKEND=cpu ./alaya build 96 1 を先に実行する。
+bash VerifyPhase6_183.command は新規ディレクトリで検証する。--agent を加えると実際のロード済みモデルでも試験する。各実行は別ディレクトリを使う。
+
+bash VerifyPhase6_183.command --activate は検証後に既存のユーザーサービスのワーカーを切り替える。HTTPゲートウェイ、キー、SSHトンネルは維持する。切替時は処理中のジョブが終了するため、空いている時に行う。MacのMCP設定で再接続し9ツールを確認する。URL は http://127.0.0.1:8765/mcp 。既存 X-Alaya-Key を使用。proxy と Authorization はオフ。
+
+元に戻す場合は183番で以下を実行する。
+
+```bash
+rm -f ~/.config/systemd/user/alaya-mcp.service.d/60-alaya-preview.conf
+systemctl --user daemon-reload
+systemctl --user restart alaya-mcp.service
+```
+
+## テスト
+
+python3 test_agent.py --demo でラジオの変更前後を描画する。test_loop.py はモデル応答を模擬する。test_phase6_http.py はポートを開かずにHTTP処理を検証する。test_mcp.py は五重塔用。

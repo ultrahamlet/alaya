@@ -174,10 +174,14 @@ void load(string path,bool defer=false) {
 }
 #include "path.h"
 #include <chrono>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/resource.h>
+#endif
 F narrow(V a) { return {float(a.x), float(a.y), float(a.z)}; }
 #ifdef GPU
 void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
-            vector<F> &);
+            vector<F> &,const vector<DBall>&,const vector<DCell>&,const vector<int>&);
+static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
 #endif
 int main(int argc, char **argv) try {
   if (argc < 3)
@@ -187,7 +191,25 @@ int main(int argc, char **argv) try {
   if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
     throw runtime_error("settings");
 #ifdef ALAYA_GRAPH
+#ifdef ALAYA_BULKS
+  if(size_t(argc)!=13+placements.size()+ALAYA_BULKS) throw runtime_error("bulk arguments");
+  auto bulkStart=chrono::steady_clock::now();
+  loadBulkFiles(argv+13+placements.size());
+  if(getenv("ALAYA_BENCH")){
+    double total=chrono::duration<double>(chrono::steady_clock::now()-bulkStart).count();
+    double tree=0;
+    size_t n=0,nodes=0,refs=0,bytes=0;
+    for(size_t i=blobFields.size()-ALAYA_BULKS;i<blobFields.size();++i){
+      const auto &f=blobFields[i];
+      n+=f.balls.size(); nodes+=f.cells.size(); refs+=f.pool.size();
+      tree+=f.buildSeconds;
+      bytes+=f.cells.capacity()*sizeof(BlobCell)+f.pool.capacity()*sizeof(int);
+    }
+    cerr<<"BENCH "<<n<<" "<<nodes<<" "<<refs<<" "<<bytes<<" "<<total-tree<<" "<<tree<<"\n";
+  }
+#else
   if(size_t(argc)!=13+placements.size()) throw runtime_error("mesh arguments");
+#endif
   vector<Tri> combined;
   for(size_t i=0;i<placements.size();++i){
     auto &tr=placements[i];
@@ -261,7 +283,28 @@ int main(int argc, char **argv) try {
     b.push_back({{-1,-1,-1},{1,1,1},0,0,-1,-1});
     t.push_back({});
   }
-  gpuRun(t, b, cam, rgb);
+  vector<DBall> balls;
+  vector<DCell> cells;
+  vector<int> ids;
+#ifdef ALAYA_GRAPH
+  // Prefix of the index buffer maps field ordinals to octree roots.
+  ids.resize(blobFields.size());
+  size_t field=0;
+  for(const auto &f:blobFields){
+    if(f.cells.size()+cells.size()>2147483647u || f.pool.size()+ids.size()>2147483647u ||
+       f.balls.size()+balls.size()>2147483647u) throw runtime_error("GPU tree index overflow");
+    int base=int(cells.size()),offset=int(ids.size()),start=int(balls.size());
+    ids[field++]=base;
+    for(const auto &node:f.cells)
+      cells.push_back({node.center,node.half,node.first<0?-1:node.first+base,
+                       int(node.offset)+offset,node.count});
+    for(int id:f.pool) ids.push_back(start+id);
+    for(const auto &v:f.balls)
+      balls.push_back({v.center,v.radii,v.exponent,v.weight,v.axisX,v.axisY,v.axisZ,int(v.rotated)});
+  }
+#endif
+  if(balls.empty()){balls.push_back({});cells.push_back({});ids.push_back(0);}
+  gpuRun(t,b,cam,rgb,balls,cells,ids);
 #else
   atomic<int> row{0};
   vector<thread> pool;
@@ -291,6 +334,18 @@ int main(int argc, char **argv) try {
       x = x * (2.51f * x + .03f) / (x * (2.43f * x + .59f) + .14f);
       f.put((unsigned char)(255 * pow(sat(x), 1 / 2.2f) + .5f));
     }
+#if defined(__APPLE__) || defined(__linux__)
+  if(getenv("ALAYA_BENCH")){
+    struct rusage usage{};
+    if(getrusage(RUSAGE_SELF,&usage)==0){
+      long long rss=usage.ru_maxrss;
+#ifdef __linux__
+      rss*=1024;
+#endif
+      cerr<<"RSS "<<rss<<"\n";
+    }
+  }
+#endif
   return !f.flush();
 } catch (const exception &e) {
   cerr << e.what() << "\n";

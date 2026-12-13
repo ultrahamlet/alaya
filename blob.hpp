@@ -1,8 +1,18 @@
 // Compact-support Wyvill fields. Coordinates are Z-up in graph space.
 // A density is not a distance: bracket the first crossing using interval bounds.
+#include <stdexcept>
+#include <cstdint>
+#include <chrono>
 struct Ball {
   F center, radii, exponent;
   float weight;
+  F axisX{1,0,0},axisY{0,1,0},axisZ{0,0,1};
+  bool rotated=false;
+  F bounds() const {
+    if(!rotated) return radii;
+    float r=max(radii.x,max(radii.y,radii.z));
+    return {r,r,r};
+  }
   static float power(float a,float e) {
     if(e==2) return a*a;
     if(e==4) return a*a*a*a;
@@ -12,6 +22,7 @@ struct Ball {
     return power(q.x,exponent.x)+power(q.y,exponent.y)+power(q.z,exponent.z);
   }
   F unit(F p) const {
+    if(rotated) p={dp(axisX,p),dp(axisY,p),dp(axisZ,p)};
     return {p.x/radii.x,p.y/radii.y,p.z/radii.z};
   }
   static float kernel(float q) {
@@ -24,8 +35,16 @@ struct Ball {
 struct BlobCell {
   F center;
   float half;
-  vector<int> ids;
   int first=-1;
+  size_t offset=0;
+  int count=0;
+};
+
+struct BlobIds {
+  const int *ptr;
+  int n;
+  const int *begin() const {return ptr;}
+  const int *end() const {return ptr+n;}
 };
 
 struct BlobField {
@@ -33,57 +52,86 @@ struct BlobField {
   float iso;
   vector<Ball> balls;
   vector<BlobCell> cells;
+  vector<int> pool;
+  int maxDepth=6;
+  double buildSeconds=0;
+  BlobIds members(const BlobCell &cell) const {
+    return {pool.data()+cell.offset,cell.count};
+  }
 
   BlobField(Placement p,float level,vector<Ball> data):tr(p),iso(level),balls(std::move(data)){
+    auto begin=std::chrono::steady_clock::now();
     F lo=balls.front().center,hi=lo;
     vector<int> ids;
+    ids.reserve(balls.size());
+    for(size_t n=balls.size();n>32768 && maxDepth<12;n/=4) ++maxDepth;
     for(int i=0;i<int(balls.size());i++){
       const Ball &b=balls[i];
-      F a=b.center-b.radii,z=b.center+b.radii;
+      F a=b.center-b.bounds(),z=b.center+b.bounds();
       lo={min(lo.x,a.x),min(lo.y,a.y),min(lo.z,a.z)};
       hi={max(hi.x,z.x),max(hi.y,z.y),max(hi.z,z.z)};
       ids.push_back(i);
     }
     F extent=hi-lo;
-    cells.push_back({(hi+lo)*.5f,.50001f*max({extent.x,extent.y,extent.z}),std::move(ids)});
-    split(0,0);
+    cells.push_back({(hi+lo)*.5f,.50001f*max({extent.x,extent.y,extent.z})});
+    split(0,0,std::move(ids));
+    pool.shrink_to_fit();
+    cells.shrink_to_fit();
+    buildSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
   }
 
-  void split(int index,int depth){
-    if(depth>=6 || cells[index].ids.size()<=8) return;
+  void split(int index,int depth,vector<int> ids){
     const F c=cells[index].center;
     const float h=cells[index].half*.5f;
-    int start=int(cells.size());
-    size_t refs=0;
-    for(int k=0;k<8;k++){
-      F mid=c+F{k&1?h:-h,k&2?h:-h,k&4?h:-h};
-      BlobCell child{mid,h,{}};
-      for(int id:cells[index].ids){
-        auto &b=balls[id];
-        F q=b.center-mid;
-        if(fabsf(q.x)<=h+b.radii.x && fabsf(q.y)<=h+b.radii.y && fabsf(q.z)<=h+b.radii.z)
-          child.ids.push_back(id);
+    if(depth<maxDepth && ids.size()>8 && h>0){
+      vector<int> children[8];
+      F centers[8];
+      size_t refs=0;
+      for(int k=0;k<8;k++){
+        F mid=centers[k]=c+F{k&1?h:-h,k&2?h:-h,k&4?h:-h};
+        for(int id:ids){
+          const auto &b=balls[id];
+          F q=b.center-mid,r=b.bounds();
+          if(fabsf(q.x)>h+r.x || fabsf(q.y)>h+r.y || fabsf(q.z)>h+r.z) continue;
+          children[k].push_back(id);
+        }
+        refs+=children[k].size();
       }
-      refs+=child.ids.size();
-      cells.push_back(std::move(child));
+      // Keep the parent if splitting would mostly duplicate its list.
+      if(refs && refs<=4*ids.size()){
+        int first=int(cells.size());
+        cells[index].first=first;
+        for(F mid:centers) cells.push_back({mid,h});
+        vector<int>().swap(ids);
+        for(int k=0;k<8;k++) split(first+k,depth+1,std::move(children[k]));
+        return;
+      }
     }
-    // Stop if the supports overlap so much that subdivision duplicates all work.
-    if(refs>4*cells[index].ids.size()){
-      cells.resize(start);
-      return;
+    cells[index].offset=pool.size();
+    // Tighten supports only after partitioning so the bisection grid stays stable.
+    for(int id:ids){
+      const Ball &b=balls[id];
+      F q=b.center-c,r=b.bounds();
+      float half=cells[index].half;
+      F u{max(0.f,fabsf(q.x)-half)/r.x,max(0.f,fabsf(q.y)-half)/r.y,
+          max(0.f,fabsf(q.z)-half)/r.z};
+      if(b.metric(u)<=1.00001f) pool.push_back(id);
     }
-    cells[index].first=start;
-    cells[index].ids.clear();
-    for(int k=0;k<8;k++) split(start+k,depth+1);
+    cells[index].count=int(pool.size()-cells[index].offset);
   }
 
-  float density(F p,const vector<int>& ids) const {
+  float density(F p,BlobIds ids) const {
     float sum=0;
     for(int i:ids) sum+=balls[i].value(p);
     return sum;
   }
 
-  bool bracket(F o,F d,const vector<int>& ids,float a,float b,float &hit,int depth=0) const {
+  bool bracket(F o,F d,const vector<int>& ids,float a,float b,float &hit) const {
+    return bracket(o,d,BlobIds{ids.data(),int(ids.size())},a,b,hit,0);
+  }
+
+  bool bracket(F o,F d,BlobIds ids,float a,float b,float &hit,int depth) const {
+    int active[48],count=0;
     F start=o+d*a,stop=o+d*b;
     float lower=0,upper=0;
     for(int i:ids){
@@ -99,10 +147,15 @@ struct BlobField {
         auto gap=[](float x,float y){return max(0.f,max(min(x,y),-max(x,y)));};
         nearQ=ball.metric({gap(u.x,v.x),gap(u.y,v.y),gap(u.z,v.z)});
       }
+      if(nearQ>1.00001f) continue;
+      if(count<48) active[count]=i;
+      ++count;
       float x=ball.weight*Ball::kernel(nearQ),y=ball.weight*Ball::kernel(farQ);
       lower+=min(x,y); upper+=max(x,y);
     }
     if(upper<iso || lower>iso) return false;
+    // Overflow retains the full list, never truncates overlapping supports.
+    if(count>0 && count<=48 && count<ids.n) ids={active,count};
     float m=(a+b)*.5f;
     if(b-a<.000025f || depth==32 || m==a || m==b){
       float x=density(start,ids)-iso,y=density(stop,ids)-iso;
@@ -115,7 +168,7 @@ struct BlobField {
 
   bool trace(F o,F d,int index,float &best) const {
     const auto &cell=cells[index];
-    if(cell.first<0 && cell.ids.empty()) return false;
+    if(cell.first<0 && cell.count==0) return false;
     F q=o-cell.center;
     float a=.00009f,b=best;
     auto slab=[&](float p,float dir){
@@ -125,15 +178,25 @@ struct BlobField {
       return a<b;
     };
     if(!slab(q.x,d.x)||!slab(q.y,d.y)||!slab(q.z,d.z)) return false;
-    if(cell.first<0) return bracket(o,d,cell.ids,a,b,best);
-    bool found=false;
-    for(int k=0;k<8;k++) found|=trace(o,d,cell.first+k,best);
-    return found;
+    if(cell.first<0) return bracket(o,d,members(cell),a,b,best,0);
+    // Along the ray each axis crosses its split plane at most once.
+    // XOR orders the intersected octants monotonically, including negative rays.
+    int mask=(d.x<0)+2*(d.y<0)+4*(d.z<0);
+    for(int k=0;k<8;k++)
+      if(trace(o,d,cell.first+(k^mask),best)) return true;
+    return false;
   }
 
   F normal(F p) const {
     F q=tr.local(p),g{};
-    for(const Ball &b:balls){
+    // Each leaf includes all supports touching it, including split planes.
+    int leaf=0;
+    while(cells[leaf].first>=0){
+      F mid=cells[leaf].center;
+      leaf=cells[leaf].first+(q.x>=mid.x)+2*(q.y>=mid.y)+4*(q.z>=mid.z);
+    }
+    for(int id:members(cells[leaf])){
+      const Ball &b=balls[id];
       F u=b.unit(q-b.center);
       float v=b.metric(u);
       if(v>=1) continue;
@@ -142,8 +205,45 @@ struct BlobField {
       };
       F grad{deriv(u.x,b.exponent.x,b.radii.x),deriv(u.y,b.exponent.y,b.radii.y),
              deriv(u.z,b.exponent.z,b.radii.z)};
+      if(b.rotated) grad=b.axisX*grad.x+b.axisY*grad.y+b.axisZ*grad.z;
       g=g+grad*(b.weight*(1-v)*(22-12*v)/9.f);
     }
     return norm(tr.rotate(g));
   }
 };
+
+// SQM packed little-endian float32. Keep binary data out of generated code.
+inline vector<Ball> readBulk(const char* file,int width,float weight){
+  static_assert(sizeof(float)==4,"requires float32");
+  uint16_t endian=1;
+  if(*reinterpret_cast<unsigned char*>(&endian)!=1) throw runtime_error("requires little endian");
+  ifstream input(file,ios::binary|ios::ate);
+  if(!input) throw runtime_error(string("cannot open blob-bulk: ")+file);
+  streamoff size=input.tellg(), stride=width*4;
+  if(size<=0 || size%stride || size/stride>16000000)
+    throw runtime_error("invalid blob-bulk size (1 to 16000000 complete records)");
+  input.seekg(0);
+  vector<Ball> data;
+  data.reserve(size/stride);
+  for(int i=0;i<size/stride;++i){
+    float f[9];
+    if(!input.read(reinterpret_cast<char*>(f),stride)) throw runtime_error("short blob-bulk read");
+    for(int j=0;j<width;++j)
+      if(!isfinite(f[j])) throw runtime_error("nonfinite blob-bulk record "+to_string(i));
+    F r=width==9?F{f[3],f[4],f[5]}:F{f[3],f[3],f[3]};
+    if(min(r.x,min(r.y,r.z))<=0) throw runtime_error("invalid blob-bulk scale "+to_string(i));
+    Ball b{{f[0],f[1],f[2]},r,{2,2,2},width==5?f[4]:weight};
+    if(width==9 && (f[6] || f[7] || f[8])){
+      // Local axes after XYZ rotations in degrees (Rz Ry Rx).
+      constexpr float rad=0.017453292519943295f;
+      float x=f[6]*rad,y=f[7]*rad,z=f[8]*rad;
+      float cx=cosf(x),cy=cosf(y),cz=cosf(z),sx=sinf(x),sy=sinf(y),sz=sinf(z);
+      b.axisX={cz*cy,sz*cy,-sy};
+      b.axisY={cz*sy*sx-sz*cx,sz*sy*sx+cz*cx,cy*sx};
+      b.axisZ={cz*sy*cx+sz*sx,sz*sy*cx-cz*sx,cy*cx};
+      b.rotated=true;
+    }
+    data.push_back(b);
+  }
+  return data;
+}

@@ -27,9 +27,15 @@ struct Bounds {
   F lo, hi;
   int first, last, l, r;
 };
+// Scalar fields only: identical strides on C++, CUDA and Metal.
+struct DBall { F center,radii,exponent; float weight; F x,y,z; int rotated; };
+struct DCell { F center; float halfSize; int first,offset,count; };
 struct Scene {
   DEV const Primitive *t;
   DEV const Bounds *b;
+  DEV const DBall *balls;
+  DEV const DCell *cells;
+  DEV const int *ids;
 };
 struct Camera {
   F eye, right, up, front;
@@ -110,7 +116,7 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
     }
   }
 #ifdef ALAYA_DEVICE
-  return dTrace(o,d,hit,shadow);
+  return dTrace(g,o,d,hit,shadow);
 #elif defined(ALAYA_SDF)
   return march(o,d,hit);
 #else
@@ -227,7 +233,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
     int m = 10;
 #ifdef ALAYA_DEVICE
     if(hit.index==2147483647){
-      n=dNormal(int(hit.u),p);
+      n=dNormal(g,int(hit.u),p);
       if(dp(n,d)>0)n=n*(-1.f);
       m=11;
     } else

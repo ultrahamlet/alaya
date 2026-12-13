@@ -19,8 +19,8 @@ for f in 'pow fmin fmax copysign'.split():
  src+=f'extern "C" __device__ float {f}(float,float);\n'
 cu=Path('cuda.cu').read_text()
 Path('build/probe.cu').write_text(src+cu[cu.index('#ifdef ALAYA_ACCEL'):cu.index('void check')])
-for name in ('Fusion','Studio','Radio','Hybrid'):
+for name in ('Bulk50k','Fusion','Studio','Radio','Hybrid'):
  scene=read_scene(Path('examples',name+'.alaya'))
  Path('build/device.inc').write_text(device_code(scene,generate,vec,num))
- subprocess.run([os.getenv('ALAYA_CLANG','/opt/homebrew/opt/llvm/bin/clang++'),'--cuda-device-only','-std=c++17','-O2','--cuda-gpu-arch=sm_86','-Xclang','-target-feature','-Xclang','+ptx75','-nocudainc','-nocudalib','-I.','-Ibuild','-S','build/probe.cu','-o',f'build/{name}.ptx'],check=True)
+ subprocess.run([os.getenv('ALAYA_CLANG','/opt/homebrew/opt/llvm/bin/clang++'),'--cuda-device-only','-std=c++17','-O2','--cuda-gpu-arch=sm_86','-Xclang','-target-feature','-Xclang','+ptx75','-nocudainc','-nocudalib','-iquote','.','-Ibuild','-S','build/probe.cu','-o',f'build/{name}.ptx'],check=True)
  print(name,'PTX',Path('build',name+'.ptx').stat().st_size)

@@ -1,4 +1,12 @@
-# Alaya 3.5
+# Alaya 4.0 preview
+
+[Phase 7D · Scaling to ten million balls](ASL.md#phase-7d--scaling-experiment)
+[Phase 7B · CPU octree measurements](ASL.md#phase-7b--cpu-octree)
+[Phase 7A · SQM blob-bulk CPU input](ASL.md#phase-7a--sqm-packed-fields) · [50k scene](examples/Bulk50k.alaya)
+
+[Phase 6 · MCP scene editing and local agent](PHASE6.md) · Stable baseline v3.5
+
+## Alaya 3.5
 
 Release tag `v3.5` · Alaya scene format v0.3 · CPU, Metal and CUDA.
 
@@ -190,11 +198,12 @@ For .alaya and sdf, GPU errors fall back to CPU unless ALAYA_STRICT_GPU=1.
 Read the final backend log or the server's X-Alaya-Backend response header.
 The original cached OBJ command retains its separate driver.
 
-The CPU prepares mesh BVHs. The device path traces OBJ, SDF and Blob together
+The CPU prepares mesh BVHs and packed Blob octrees. The device path traces OBJ, SDF and Blob together
 and evaluates direct lights, PBR shading and secondary rays. SDF code and
 numeric material and placement tables are generated per scene. Blob intersection
-uses conservative interval subdivision on the device without the CPU octree.
-Large graphs and many balls can incur long compilation and execution times.
+uses front-to-back octree traversal with conservative interval subdivision in leaves.
+For large sets use blob-bulk to keep records out of generated source.
+See [Phase 7C checks](ASL.md#phase-7c--device-octrees).
 GPU sample batches are four samples per pixel. This is fixed sample rendering.
 
 CUDA requires nvcc with -arch=native and nvidia-smi. The startup policy requires

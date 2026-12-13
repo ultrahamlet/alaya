@@ -27,6 +27,8 @@ def project(data,folder,action,meta=None):
     root=parse(src)
     if root[0]!='scene' or root[1] not in (['version','0.2'],['version','0.3']):
         raise ValueError('編集対象は Alaya v0.2 / v0.3 です')
+    if any(isinstance(x,list) and x and x[0]=="blob-bulk" for node in root[2:] for x in node[2:]):
+        raise ValueError("blob-bulk requires the local CLI")
     g=read_graph(root,folder/'scene.alaya')
     assets={}
     for _,_,mesh in g.flatten():

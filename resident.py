@@ -1,4 +1,4 @@
-"""Local MCP stdio server. Only numeric controls, no arbitrary commands or paths."""
+"""Local MCP stdio server. Shared dispatcher for stdio and the resident MCP worker."""
 import base64, json, math, os, subprocess, sys
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
@@ -15,10 +15,13 @@ def tool(name,desc,props):
 tools=[tool('alaya_render','Render tower to PNG. Angles in degrees, span and targetZ in metres. depth controls indirect bounces.',params),
        tool('alaya_rebuild','Regenerate tower with Sculta, replacing generated mesh, and render preview. curve scales the eave lift.',dict(curve=schema('curve',(1,.4,1.4)))),
        tool('alaya_status','Report cached scene size and available build tools.',{})]
+import scene_tools
+tools.extend(scene_tools.TOOLS)
 def text(s):
     return dict(type='text',text=s)
 def call(name,args):
     import shutil
+    if any(t["name"]==name for t in scene_tools.TOOLS):return scene_tools.call(name,args)
     props=next(t['inputSchema']['properties'] for t in tools if t['name']==name)
     if not isinstance(args,dict) or set(args)-set(props): raise ValueError('unknown arguments')
     a={k:args.get(k,p['default']) for k,p in props.items()}
@@ -29,10 +32,13 @@ def call(name,args):
         elif type(v) not in (int,float) or not math.isfinite(v) or not p['minimum']<=v<=p['maximum'] or p['type']=='integer' and type(v)!=int:
             raise ValueError(k)
     if name=='alaya_status':
-        return [text(json.dumps(dict(objBytes=Path('build/tower.obj').stat().st_size,node=shutil.which('node'),nvcc=shutil.which('nvcc'),platform=sys.platform)))]
+        return [text(json.dumps(dict(version='4.0.0-preview',objBytes=Path('build/tower.obj').stat().st_size if Path('build/tower.obj').exists() else 0,node=shutil.which('node'),nvcc=shutil.which('nvcc'),platform=sys.platform)))]
     rebuild=name=='alaya_rebuild'
     env=dict(os.environ,BACKEND=a.get('backend','cpu'),CURVE=str(a.get('curve',1)))
     cmd=['build','320','4'] if rebuild else ['cached']+[str(a[k]) for k in fields]
+    if env['BACKEND']=='cuda':
+        from accelerator import check_cuda
+        check_cuda()
     result=subprocess.run([sys.executable,'run.py',*cmd],env=env,capture_output=True,text=True)
     if result.returncode: raise RuntimeError(result.stderr[-1200:])
     return [text(result.stdout+result.stderr),dict(type='image',mimeType='image/png',data=base64.b64encode(Path('build/result.png').read_bytes()).decode())]
@@ -49,7 +55,7 @@ def dispatch(line):
         if m=='initialize':
             version=p.get('protocolVersion')
             if version not in ('2024-11-05','2025-03-26','2025-06-18','2025-11-25'):version='2025-06-18'
-            reply['result']=dict(protocolVersion=version,capabilities={'tools':{}},serverInfo=dict(name='alaya',version='0.2.0'))
+            reply['result']=dict(protocolVersion=version,capabilities={'tools':{}},serverInfo=dict(name='alaya',version='4.0.0-preview'))
         elif m=='ping':reply['result']={}
         elif m=='tools/list':reply['result']=dict(tools=tools)
         elif m=='tools/call':
@@ -103,7 +109,7 @@ def test():
             s.sendall((json.dumps(dict(jsonrpc='2.0',id=index,method=m,params=p))+'\n').encode())
             result=json.loads(f.readline())['result']
             if index==0:s.sendall(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-            if index==1:assert len(result['tools'])==3
+            if index==1:assert len(result['tools'])==len(tools)
             if index==2:assert base64.b64decode(result['content'][1]['data']).startswith(b'\x89PNG')
     print('Alaya MCP: CPU PNG OK')
 

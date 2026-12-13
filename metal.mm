@@ -6,7 +6,7 @@
 using namespace std;
 #include "path.h"
 void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
-            vector<F> &rgb) {
+            vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids) {
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev)
@@ -29,8 +29,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
                    @"[[buffer(0)]],device const Bounds* b "
                    @"[[buffer(1)]],constant Camera& cam [[buffer(2)]],device "
                    @"F* rgb [[buffer(3)]],constant int& start "
-                   @"[[buffer(4)]],uint j [[thread_position_in_grid]]){Camera "
-                   @"c=cam;if(j>=uint(c.w*c.h))return;Scene g={t,b};F "
+                   @"[[buffer(4)]],device const DBall* balls [[buffer(5)]],"
+                   @"device const DCell* cells [[buffer(6)]],device const int* ids [[buffer(7)]],uint j [[thread_position_in_grid]]){Camera "
+                   @"c=cam;if(j>=uint(c.w*c.h))return;Scene g={t,b,balls,cells,ids};F "
                    @"val=renderPixel(g,c,int(j),start,min(start+4,c.spp));if("
                    @"start>0)val=val+rgb[j];rgb[j]=val;}"];
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
@@ -51,7 +52,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     id<MTLBuffer> pixels =
         [dev newBufferWithLength:rgb.size() * sizeof(F)
                          options:MTLResourceStorageModeShared];
-    if (!q || !tr || !bo || !pixels)
+    id<MTLBuffer> ballBuf=[dev newBufferWithBytes:balls.data() length:balls.size()*sizeof(DBall) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> cellBuf=[dev newBufferWithBytes:cells.data() length:cells.size()*sizeof(DCell) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> idBuf=[dev newBufferWithBytes:ids.data() length:ids.size()*sizeof(int) options:MTLResourceStorageModeShared];
+    if (!q || !tr || !bo || !pixels || !ballBuf || !cellBuf || !idBuf)
       throw runtime_error("Metal allocation");
     for (int k = 0; k < c.spp; k += 4)
       @autoreleasepool {
@@ -63,6 +67,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
         [enc setBytes:&c length:sizeof(c) atIndex:2];
         [enc setBuffer:pixels offset:0 atIndex:3];
         [enc setBytes:&k length:sizeof(k) atIndex:4];
+        [enc setBuffer:ballBuf offset:0 atIndex:5];
+        [enc setBuffer:cellBuf offset:0 atIndex:6];
+        [enc setBuffer:idBuf offset:0 atIndex:7];
         auto w = pipe.threadExecutionWidth;
         [enc dispatchThreadgroups:MTLSizeMake((rgb.size() + w - 1) / w, 1, 1)
             threadsPerThreadgroup:MTLSizeMake(w, 1, 1)];

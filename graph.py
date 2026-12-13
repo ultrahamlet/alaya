@@ -57,6 +57,28 @@ class Transform:
         return Transform(t,m,self.scale*local.scale)
 
 @dataclass(frozen=True)
+class Bulk:
+    file: Path
+    fmt: str
+    weight: float
+    threshold: float
+    group: int
+
+    @classmethod
+    def parse(cls,items,folder):
+        p=prop(items,'file','format weight threshold group')
+        fmt=one(p.get('format',['xyzs']))
+        name=one(p['file'])
+        if fmt not in ('xyzs','xyzsw','xyzs3r3') or not isinstance(name,str) or not name:
+            raise ValueError('invalid blob-bulk format or filename')
+        weight=scalar(p.get('weight',[2]))
+        ratio=scalar(p.get('threshold',[0]))
+        group=int(one(p.get('group',[-1])))
+        if ratio<0 or abs(weight)>3.4e38:raise ValueError('invalid blob-bulk parameters')
+        return cls((folder/name).resolve(),fmt,weight,ratio,group)
+
+
+@dataclass(frozen=True)
 class Blob:
     iso: float
     balls: tuple
@@ -168,12 +190,16 @@ def read_graph(root,path):
             lights[name]=key,v,c,i
         elif kind in ('object','instance','group'):
             required={'instance':'source','group':'children','object':''}[kind]
-            opt={'instance':'material','group':'','object':'material sdf mesh radius blob'}[kind]
+            opt={'instance':'material','group':'','object':'material sdf mesh radius blob blob-bulk'}[kind]
             p=prop(items,required,'offset rotate scale '+opt)
             s=scalar(p.get('scale',[1]))
             if s<=0: raise ValueError('invalid scale')
             if kind=='object':
-                if 'blob' in p:
+                if 'blob-bulk' in p:
+                    if root[1][1]!='0.3' or {'mesh','sdf','blob','radius'} & p.keys():
+                        raise ValueError('blob-bulk requires v0.3 and exclusive geometry')
+                    data=Bulk.parse(p['blob-bulk'],path.parent)
+                elif 'blob' in p:
                     if root[1][1]!='0.3' or {'mesh','sdf','radius'} & p.keys():
                         raise ValueError('blob requires v0.3 and exclusive geometry')
                     data=Blob.parse(p['blob'])
@@ -216,6 +242,9 @@ def write_graph(g,path):
         if mat: line+=f' (material {quote(mat)})'
         if kind=='group': line+=' (children '+' '.join(map(quote,data))+')'
         elif kind=='instance': line+=f' (source {quote(data)})'
+        elif isinstance(data,Bulk):
+            file=quote(os.path.relpath(data.file,path.parent))
+            line+=f' (blob-bulk (file {file})(format {data.fmt})(weight {data.weight})(threshold {data.threshold})(group {data.group}))'
         elif isinstance(data,Blob):
             line+=f' (blob (iso {data.iso})'
             for pos,axes,power,weight in data.balls:
@@ -241,10 +270,16 @@ def compile_graph(g,generate,vec,num):
     lines.append('const float lensScale='+num(4.4*math.tan(math.radians(fov/2)))+';')
     paths=[]
     blobs=[]
+    bulk=[]
+    loaders=[]
     for w,mat,data in g.flatten():
         idx=list(g.materials).index(mat) if mat else -1
         tr='{'+','.join([vec(w.offset),*(vec(row) for row in w.rot),num(w.scale),str(idx)])+'}'
-        if isinstance(data,Blob):
+        if isinstance(data,Bulk):
+            width={'xyzs':4,'xyzsw':5,'xyzs3r3':9}[data.fmt]
+            loaders.append(f'blobFields.emplace_back(Placement{tr},1.f,readBulk(files[{len(bulk)}],{width},{num(data.weight)}));')
+            bulk.append(data.file)
+        elif isinstance(data,Blob):
             balls=['{'+','.join((vec(pos),vec(axes),vec(power),num(weight)))+'}'
                    for pos,axes,power,weight in data.balls]
             blobs.append('{'+tr+','+num(data.iso)+',{'+','.join(balls)+'}}')
@@ -260,6 +295,12 @@ def compile_graph(g,generate,vec,num):
                 lines.append('namespace '+ns+'{\n'+body+'}')
             fields.append('{'+tr+','+num(w.scale*data[1])+','+assets[data]+'::field}')
     table('Placement','placements',meshes)
-    table('BlobField','blobFields',blobs)
+    if bulk:
+        lines.append('vector<BlobField> blobFields={'+','.join(blobs)+'};')
+        lines.append('#define ALAYA_BULKS '+str(len(bulk)))
+        lines.append('void loadBulkFiles(char **files){'+''.join(loaders)+'}')
+        paths.extend(bulk)
+    else:
+        table('BlobField','blobFields',blobs)
     table('Implicit','implicits',fields)
     return '\n'.join(lines)+'\n',paths

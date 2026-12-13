@@ -84,7 +84,7 @@ def check(key,render=True):
     assert request(1,'initialize',protocolVersion='2025-06-18',capabilities={},clientInfo=dict(name='test',version='1'))['serverInfo']['name']=='alaya'
     send('POST',dict(jsonrpc='2.0',method='notifications/initialized'),202)
     names={t['name'] for t in request(2,'tools/list')['tools']}
-    assert names=={'alaya_status','alaya_rebuild','alaya_render'}
+    assert {'alaya_status','alaya_rebuild','alaya_render','alaya_scene_create','alaya_scene_render','alaya_solid'}<=names
     assert not request(3,'tools/call',name='alaya_status',arguments={}).get('isError')
     if render:
         result=request(4,'tools/call',name='alaya_render',arguments=dict(height=128,spp=2,backend='cpu'))

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Make a new private test directory only. Never replace the resident MCP or LLM.
+set -euo pipefail
+cd "$(dirname "$0")"
+host=bill-fox@192.168.0.183
+opts=(-o ConnectTimeout=10 -o ServerAliveInterval=30)
+dest="opt/Alaya7C-test-$(date +%Y%m%d-%H%M%S)-$$"
+echo "CUDA 検証先 $host:~/$dest"
+ssh "${opts[@]}" "$host" 'set -e
+export PATH="$PATH:/usr/local/cuda/bin"
+hostname
+nvidia-smi --query-gpu=index,name,memory.total,memory.free --format=csv
+command -v nvcc
+free=$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)
+echo "GPU0 free $free MiB"
+if [ "$free" -lt 3072 ]; then echo "空きVRAMが3072 MiB未満のため、LLMとMCPはそのままで検証を中止します。"; exit 3; fi'
+files=(alaya env.sh run.py graph.py scene_ir.py sdf_render.py accelerator.py test_phase7c.py
+       path.h render.cpp geometry.hpp sdf.hpp blob.hpp device_fields.h cuda.cu device_reference.cpp
+       examples/Bulk50k.alaya examples/spiral{0,1}.f32)
+python3 examples/bulk50k.py
+COPYFILE_DISABLE=1 tar -czf - "${files[@]}" | ssh "${opts[@]}" "$host" "set -e; umask 077; mkdir -p opt; mkdir '$dest'; cd '$dest'; tar -xzf -"
+ssh "${opts[@]}" "$host" "set -e; cd '$dest'; source env.sh; export CUDA_VISIBLE_DEVICES=0 BACKEND=cuda ALAYA_STRICT_GPU=1; python3 test_phase7c.py cuda; bash alaya examples/Bulk50k.alaya build/Bulk50k-CUDA.png"
+mkdir -p build
+scp "$host:$dest/build/Bulk50k-CUDA.png" "build/${dest##*/}.png"
+open "build/${dest##*/}.png"

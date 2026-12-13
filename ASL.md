@@ -137,3 +137,111 @@ SDF に `(plane (normal 1 0 0) (distance 1))` を追加。
 
 Sculta の履歴は OBJ 冒頭の `# AlayaSculta1` コメントに JSON で保持する。
 通常の描画は頂点と面を使用し、明示的な再編集時に生成式を評価する。
+
+## Phase 7A · SQM packed fields
+
+Local CLI, Alaya scene v0.3. Use a material and a single field per object.
+
+```
+(object "wave" (material "aqua")
+  (blob-bulk (file "spiral0.f32") (format xyzs)
+             (weight 6) (threshold .42) (group 1)))
+```
+
+Paths are relative to the scene. The renderer reads a headerless little-endian float32
+stream at runtime. Record count is inferred from file size. Each file must have
+1 to 16,000,000 complete records. This guard is not a tested capacity.
+Coordinates use the scene's Z-up space. Scale components must be positive and all
+values finite. Each bulk is an independent Wyvill field at iso 1.
+
+| format | floats | bytes |
+|---|---|---|
+| xyzs (default) | x y z radius | 16 |
+| xyzsw | x y z radius weight | 20 |
+| xyzs3r3 | x y z sx sy sz rx ry rz (XYZ degrees) | 36 |
+
+Default weight 2. Record weight overrides it in xyzsw. SQM threshold is a
+superquadric ratio, not the Alaya iso level. It cancels for quadratic axes.
+Threshold and group are retained on round trip. Separate objects never fuse,
+even with equal group numbers. No deform, full SSQ import, MCP file uploads or browser editing.
+GPU bulk buffers are available starting with Phase 7C. Only open trusted local scenes.
+
+Run from the project root.
+
+```bash
+python3 examples/bulk50k.py
+./alaya examples/Bulk50k.alaya build/Bulk50k.png
+python3 test_bulk.py
+```
+
+## Phase 7B · CPU octree
+
+CPU fields now use a contiguous leaf-index pool. Subdivision can exceed six levels
+for fields above 32,768 balls. The tree retains the overlap cutoff. Leaf support
+tests discard noncontributing balls after subdivision. Ray signs order children
+front to back. Each interval passes a reduced candidate set to its subintervals.
+If more than 48 supports overlap, the full list remains available.
+
+Run `python3 test_blob.py` for the unsplit reference, mixed signed fields,
+overflow and 100,000-ball spatial checks. Run `python3 test_bulk.py` for binary
+formats. Reproduce the 50,000-ball CPU measurement with `python3 bench_blob.py`
+after generating the example files. This compiles once and compares three PPMs.
+
+Mac CPU, Bulk50k, 288 × 384, 32 spp, depth 2, C++17 -O3. Shading seconds
+exclude compilation, input, tree construction and PNG encoding.
+
+| Version | Three runs (s) | Median (s) | Octree storage (bytes) |
+|---|---|---:|---:|
+| 7A | 15.8493, 15.7994, 17.9999 | 15.8493 | 9,302,264 |
+| 7B | 3.83145, 4.01777, 4.08319 | 4.01777 | 3,741,376 |
+
+All six raw PPMs matched. Storage sums the capacity of the cell vector
+and all leaf/internal index vectors or pooled indices for 48,450 cells.
+It excludes ball records, allocator overhead and build temporaries.
+It does not measure peak RSS. GPU traversal is unchanged.
+
+## Phase 7C · Device octrees
+
+The native renderer builds the same octree for CPU, Metal and CUDA. Three
+device buffers hold 80-byte balls (including local rotation axes), 28-byte cells
+and 32-bit indices. The index prefix lists field roots in host order, inline
+then file-backed. Each field starts at its root followed by aligned groups of
+eight children. A per-ray stack tracks pending sibling blocks up to the host
+depth limit. Leaf intervals use signed density bounds and normals use the
+containing leaf. CUDA includes all three buffers in its allocation check.
+The test scripts use strict GPU selection and preserve existing MCP services.
+
+- Generate the inputs with `python3 examples/bulk50k.py`.
+- `python3 test_phase7c.py reference` runs the device algorithm on the host.
+- `python3 test_phase5.py reference` runs the five previous scene checks.
+- `bash Verify7C_Metal.command` tests the actual Mac GPU.
+- `bash Verify7C_CUDA183.command` tests GPU 0 in a fresh folder on 183 over SSH.
+  The preflight requires at least 3072 MiB free. It does not unload a model.
+- Each hardware script compares two small renders against CPU then renders the
+  complete Bulk50k example at 288 × 384 and 32 spp. Check the reported backend.
+
+## Phase 7D · Scaling experiment
+
+Run `python3 bench7d.py cpu` from the repository root. For a single case add
+`--only 1000000` or `--only 10000000`. Each run replaces that backend's CSV.
+The two interleaved spirals carry equal numbers of xyzs records. Radii shrink
+as sqrt(50000/N) to keep the sampled surface coverage roughly constant.
+This is a surface distribution test, not a single dense cloud or an upper limit.
+Each field is loaded in full and independently accelerated. Files under
+build/7d include the .alaya scenes, .f32 inputs, PPM, PNG and CSV.
+
+Mac CPU, 288 × 384, 32 spp, depth 2. One instrumented run per case.
+The separate initial run produced byte-identical PPMs for all three sizes.
+
+| Balls | Input MB | Read s | Tree s | Shading s | Peak process RSS MB |
+|---:|---:|---:|---:|---:|---:|
+| 50,000 | 0.8 | 0.0022 | 0.0359 | 3.872 | 13.83 |
+| 1,000,000 | 16 | 0.0198 | 0.3585 | 4.701 | 202.72 |
+| 10,000,000 | 160 | 0.1888 | 5.4398 | 5.621 | 2626.14 |
+
+Read includes record conversion. Timings exclude generating the files, compilation
+and image export. GPU shading includes packing, device setup and transfers.
+RSS refers to the native renderer on the host, not VRAM. The Mac and CUDA
+hardware checks are `bash Verify7D_Metal.command` and
+`bash Verify7D_CUDA183.command`. The latter uses a new remote folder and
+a conservative 6144 MiB free GPU preflight. The benchmark rejects CPU fallback.

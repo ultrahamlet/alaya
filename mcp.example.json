@@ -1,1 +1,1 @@
-{"mcpServers":{"alaya":{"command":"python3","args":["/absolute/path/Alaya2/server.py"]}}}
+{"mcpServers":{"alaya":{"command":"python3","args":["/absolute/path/Alaya-Mac/server.py"]}}}

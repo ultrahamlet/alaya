@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from graph import Blob, Graph, Transform
+from graph import Blob, Bulk, Graph, Transform
 
 ROOT=Path(__file__).resolve().parent
 
@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parent
 def device_code(scene, generate, vec, num):
     graph=isinstance(scene,Graph)
     lines=[]
-    objects,balls,materials,lights=[],[],[],[]
+    objects,materials,lights=[],[],[]
     functions=[]
     dispatch=[]
     if graph:
@@ -24,21 +24,29 @@ def device_code(scene, generate, vec, num):
             materials.append([vec(c),num(r),num(m)])
         for k,v,c,intensity in scene.lights.values():
             lights.append([vec(v),vec([x*intensity for x in c]),str(int(k=='position'))])
-        entries=scene.flatten()
+        entries=list(scene.flatten())
     else:
         materials.append([vec(scene.color),'.36f','0.f'])
         entries=[(Transform(scene.offset,scale=scene.scale),None,(scene.shape,scene.radius))]
+    # Host field.inc emits inline fields before file-backed fields.
+    inline=0
+    bulk=sum(isinstance(d,Blob) for _,_,d in entries)
     for w,mat,data in entries:
         if isinstance(data,Path):
             continue
         slot=list(scene.materials).index(mat) if graph else 0
-        first=len(balls)
+        first=0
         iso=0
-        if isinstance(data,Blob):
-            radius=max(math.hypot(*p)+math.hypot(*r) for p,r,_,_ in data.balls)
-            iso=data.iso
-            for p,r,e,weight in data.balls:
-                balls.append([vec(p),vec(r),vec(e),num(weight)])
+        if isinstance(data,(Blob,Bulk)):
+            radius=0
+            if isinstance(data,Bulk):
+                first=bulk
+                bulk+=1
+                iso=1
+            else:
+                first=inline
+                inline+=1
+                iso=data.iso
         else:
             shape,radius=data
             source=generate(shape.expression(),(0,0,0),1,radius,(0,0,0))
@@ -49,9 +57,9 @@ def device_code(scene, generate, vec, num):
             dispatch.append(f'case {len(objects)}:return {name}(p);')
         rows=[vec(w.rot[j]) for j in range(3)]
         objects.append([vec(w.offset),*rows,num(w.scale),num(w.scale*radius),str(slot),
-                        str(first),str(len(balls)-first),num(iso)])
+                        str(first),str(int(iso>0)),num(iso)])
     lines.extend([f'#define D_OBJECTS {len(objects)}',f'#define D_LIGHTS {len(lights)}'])
-    for typ,table in [('Object',objects),('Ball',balls),('Light',lights),('Material',materials)]:
+    for typ,table in [('Object',objects),('Light',lights),('Material',materials)]:
         lines.append(f'FN D{typ} d{typ}(int i){{switch(i){{')
         for i,row in enumerate(table):
             lines.append(f'case {i}:return D{typ}{{'+','.join(row)+'};')

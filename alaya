@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 source env.sh
+if [[ ${1:-} == agent ]]; then shift; exec python3 agent.py "$@"; fi
 if [[ ${1:-} == modeler ]]; then shift; exec python3 modeler_server.py "$@"; fi
 if [[ ${1:-} == mcp ]]; then exec python3 server.py; fi
 if [[ ${1:-} == *.alaya ]]; then exec python3 sdf_render.py "$@"; fi
