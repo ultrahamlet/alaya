@@ -1,0 +1,171 @@
+#include "geometry.hpp"
+#include <atomic>
+#include <cstdint>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+double axis(V a, int i) { return i == 0 ? a.x : i == 1 ? a.y : a.z; }
+struct Tri {
+  V a, e, f, center;
+  int mat;
+};
+vector<Tri> tris;
+struct Node {
+  double lo[3] = {1e20, 1e20, 1e20}, hi[3] = {-1e20, -1e20, -1e20};
+  int start, end, left = -1, right = -1;
+  void add(V v) {
+    for (int i = 0; i < 3; i++) {
+      lo[i] = min(lo[i], axis(v, i));
+      hi[i] = max(hi[i], axis(v, i));
+    }
+  }
+};
+vector<Node> nodes;
+int build(int start, int end) {
+  Node b;
+  b.start = start;
+  b.end = end;
+  for (int j = start; j < end; j++) {
+    auto &t = tris[j];
+    b.add(t.a);
+    b.add(t.a + t.e);
+    b.add(t.a + t.f);
+  }
+  int k = nodes.size();
+  nodes.push_back(b);
+  if (end - start > 6) {
+    int d = 0;
+    for (int i = 1; i < 3; i++)
+      if (b.hi[i] - b.lo[i] > b.hi[d] - b.lo[d])
+        d = i;
+    int mid = (start + end) / 2;
+    nth_element(tris.begin() + start, tris.begin() + mid, tris.begin() + end,
+                [d](const Tri &a, const Tri &b) {
+                  return axis(a.center, d) < axis(b.center, d);
+                });
+    nodes[k].left = build(start, mid);
+    nodes[k].right = build(mid, end);
+  }
+  return k;
+}
+void load(string path) {
+  ifstream f(path);
+  vector<V> vs;
+  string line;
+  int m = 3;
+  while (getline(f, line)) {
+    istringstream s(line);
+    string op;
+    s >> op;
+    if (op == "o") {
+      string name;
+      s >> name;
+      if (name.size() > 1 && name[0] == 'm' && isdigit(name[1]))
+        m = stoi(name.substr(1));
+      if (m < 0 || m >= 10)
+        throw runtime_error("material");
+    }
+    if (op == "v") {
+      V v;
+      if (!(s >> v.x >> v.y >> v.z))
+        throw runtime_error("vertex");
+      vs.push_back(v);
+    }
+    if (op == "f") {
+      vector<V> poly;
+      string w;
+      while (s >> w && w[0] != '#') {
+        int i = stoi(w);
+        poly.push_back(vs.at(i < 0 ? int(vs.size()) + i : i - 1));
+      }
+      for (size_t i = 2; i < poly.size(); i++) {
+        V a = poly[0], b = poly[i - 1], c = poly[i], n = (b - a).cross(c - a);
+        if (n.dot(n) > 1e-22)
+          tris.push_back({a, b - a, c - a, (a + b + c) * (1. / 3), m});
+      }
+    }
+  }
+  if (tris.empty())
+    throw runtime_error("empty mesh");
+  build(0, tris.size());
+  cerr << tris.size() << " triangles\n";
+}
+#include "path.h"
+#include <chrono>
+F narrow(V a) { return {float(a.x), float(a.y), float(a.z)}; }
+#ifdef GPU
+void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
+            vector<F> &);
+#endif
+int main(int argc, char **argv) try {
+  if (argc < 3)
+    throw runtime_error("need OBJ and output PPM");
+  auto arg = [&](int i, double def) { return argc > i ? stod(argv[i]) : def; };
+  int H = arg(3, 800), W = 3 * H / 4, spp = arg(4, 16), depth = arg(9, 2);
+  if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
+    throw runtime_error("settings");
+  load(argv[1]);
+  vector<Primitive> t;
+  vector<Bounds> b;
+  for (auto &a : tris)
+    t.push_back({narrow(a.a), narrow(a.e), narrow(a.f), a.mat});
+  for (auto &a : nodes)
+    b.push_back({narrow({a.lo[0], a.lo[1], a.lo[2]}),
+                 narrow({a.hi[0], a.hi[1], a.hi[2]}), a.start, a.end, a.left,
+                 a.right});
+  tris.clear();
+  nodes.clear();
+  double yaw = arg(5, 24) * .017453293, el = arg(6, 10) * .017453293,
+         span = arg(8, 39);
+  V front = {sin(yaw) * cos(el), cos(yaw) * cos(el), sin(el)},
+    right = Z.cross(front).unit(), up = front.cross(right);
+  Camera cam = {narrow(Z * arg(7, 15.7) + front * (span * 2.2)),
+                narrow(right),
+                narrow(up),
+                narrow(front),
+                W,
+                H,
+                spp,
+                depth,
+                float(span),
+                float(arg(10, -51) * .017453293),
+                float(arg(11, 1))};
+  vector<F> rgb(W * H);
+  auto start = chrono::steady_clock::now();
+#ifdef GPU
+  gpuRun(t, b, cam, rgb);
+#else
+  atomic<int> row{0};
+  vector<thread> pool;
+  auto worker = [&]() {
+    for (;;) {
+      int y = row++;
+      if (y >= H)
+        return;
+      for (int j = y * W; j < (y + 1) * W; j++)
+        rgb[j] = renderPixel({t.data(), b.data()}, cam, j, 0, spp);
+    }
+  };
+  for (unsigned i = 0; i < clamp(thread::hardware_concurrency(), 1u, 12u); i++)
+    pool.emplace_back(worker);
+  for (auto &th : pool)
+    th.join();
+#endif
+  cerr << chrono::duration<double>(chrono::steady_clock::now() - start).count()
+       << " seconds shading\n";
+  ofstream f(argv[2], ios::binary);
+  f << "P6\n" << W << " " << H << "\n255\n";
+  for (auto pixel : rgb)
+    for (float x : {pixel.x, pixel.y, pixel.z}) {
+      if (!isfinite(x))
+        throw runtime_error("nonfinite pixel");
+      x = x / spp * arg(12, 1.05);
+      x = x * (2.51f * x + .03f) / (x * (2.43f * x + .59f) + .14f);
+      f.put((unsigned char)(255 * pow(sat(x), 1 / 2.2f) + .5f));
+    }
+  return !f.flush();
+} catch (const exception &e) {
+  cerr << e.what() << "\n";
+  return 2;
+}

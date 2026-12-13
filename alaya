@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")"
+source env.sh
+if [[ ${1:-} == mcp ]]; then exec python3 server.py; fi
+export BACKEND="${BACKEND:-$(cat backend 2>/dev/null || echo cpu)}"
+exec python3 run.py "$@"

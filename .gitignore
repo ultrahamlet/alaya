@@ -1,0 +1,13 @@
+/build/
+/backend
+/.node/
+*.key
+*.pem
+*.sock
+*.log
+*.lock
+.env*
+api-key.txt
+__pycache__/
+.DS_Store
+*.pyc
