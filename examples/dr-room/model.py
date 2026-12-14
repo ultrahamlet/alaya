@@ -289,16 +289,38 @@ lights=[
     ('side fill',(-3.55,-2.65,3.62),(1,.83,.65),29),
     ('lamp under shade',(.86,2.36,1.78),(1,.61,.30),2.4),
 ]
+def rgb_text(rgb, gain=1.):
+    return ' '.join(f'{c*gain:.4f}' for c in rgb)
+
+def shader_clause(mat, rgb):
+    """dr_sbcl solid textures, lit as plain diffuse surfaces."""
+    woods = {'oak':(1.2,True), 'oakLight':(.9,True), 'oakDark':(.8,True), 'oakMid':(1.05,True),
+             'floor':(1.2,False)}
+    if mat in woods:
+        scale, upright = woods[mat]
+        axes = ' (space-axes 2 0 1)' if upright else ''
+        return (f' (shader "wood" (Ks 0) (Kd 1) (ring-scale 11) (light-wood {rgb_text(rgb,1.21)})'
+                f' (dark-wood {rgb_text(rgb,.72)}) (space-scale {scale}){axes})')
+    if mat == 'stone':
+        return f' (shader "marble" (Ks 0) (Kd 1) (marble-color {rgb_text(rgb,.13)}) (space-scale 2.1))'
+    if mat == 'masonry':  # a Z-up side wall: courses run along Y, stacked in Z
+        return (f' (shader "brick" (brickcolor {rgb_text(rgb)}) (mortarcolor .52 .392 .285)'
+                ' (brickwidth .58) (brickheight .195) (mortarthickness .024) (axis 2)'
+                ' (space-scale .87) (space-axes 1 2 0))')
+    if mat == 'lamp':
+        return ' (shader "ceramic" (Kd 1) (Ks .48) (roughness .22))'
+    return ''
+
 lines=['(scene (version 0.3)',
        ' (camera (from 5.10 -9.60 4.60) (at -.20 1.10 2.03) (up 0 0 1) (fov 40))',
-       ' (render (height 750) (spp 16) (depth 2))']
+       ' (render (height 750) (spp 128) (depth 3) (aspect 1.333333))']
 for name,pos,rgb,power in lights:
-    lines.append(f' (light "{name}" (position {" ".join(map(str,pos))}) (color {" ".join(map(str,rgb))}) (intensity {power}))')
+    lines.append(f' (light "{name}" (position {" ".join(map(str,pos))}) (color {" ".join(map(str,rgb))}) (intensity {power*.7:.1f}))')
 for mat,(vertices,faces) in meshes.items():
     rgb=palette[mat]
     rough=.29 if mat=='glass' else .41 if mat in ('brass','lamp','oakLight') else .72
     metal=.68 if mat=='brass' else .25 if mat=='glass' else .0
-    lines.append(f' (material "{mat}" (color {" ".join(map(str,rgb))}) (roughness {rough}) (metallic {metal}))')
+    lines.append(f' (material "{mat}" (color {" ".join(map(str,rgb))}) (roughness {rough}) (metallic {metal}){shader_clause(mat,rgb)})')
     with (root/'assets'/f'{mat}.obj').open('w') as file:
         print('sm',file=file)
         for vertex in vertices:

@@ -95,13 +95,28 @@ def header(scene):
     for material, (file, params) in scene.shaders.items():
         lines.append(f"    case {slots.index(material)}: {{\n      shader{ids[file]}::init(sgv);")
         order = list(args[file])
+        space = {"space-scale": [1.], "space-axes": [0., 1., 2.]}
         for key, values in params:
+            key = key.lower()
+            if key in space:
+                if len(values) != len(space[key]) or not all(map(math.isfinite, values)):
+                    raise ValueError(f"{material}: wrong value for {key}")
+                if key == "space-axes" and any(v not in (0, 1, 2) for v in values):
+                    raise ValueError(f"{material}: space-axes takes 0, 1 or 2")
+                space[key] = values
+                continue
             if key not in order:
                 raise ValueError(f"{material}: {file.name} has no parameter {key}; it has {', '.join(order)}")
             if len(values) != (1 if args[file][key] == "f" else 3) or not all(map(math.isfinite, values)):
                 raise ValueError(f"{material}: wrong value for {key}")
             for i, value in enumerate(values):
                 lines.append(f"      sgv->surfaceArgs[{order.index(key)}][{i}] = {float(value)!r}f;")
+        scale, axes = space["space-scale"][0], [int(v) for v in space["space-axes"]]
+        if scale != 1 or axes != [0, 1, 2]:
+            # Solid textures read Pg, so this sets their size and grain direction.
+            lines.append("      { const float q[3] = {sgv->Pg[0], sgv->Pg[1], sgv->Pg[2]};")
+            lines += [f"        sgv->Pg[{i}] = q[{axis}] * {float(scale)!r}f;" for i, axis in enumerate(axes)]
+            lines.append("      }")
         lines.append(f"      shader{ids[file]}::shade(sgv);\n      break;\n    }}")
     lines.append("    default: break;\n  }\n}")
     return "\n".join(lines)+"\n"

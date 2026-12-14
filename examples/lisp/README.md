@@ -27,6 +27,14 @@ DR_HOME=/Users/user/dr_sbcl ./alaya examples/lisp/Shaders.alaya build/Shaders.pn
 `color` はシェーダーの `Cs` になります。パラメータは float、point、color に対応します。
 `.lisp` を書き換えると、次の描画に反映されます。
 
+どのシェーダーにも次の二つを指定できます。模様が読む座標 `Pg` を変えます。
+
+- `(space-scale 2.1)`: 座標の倍率。大きいほど模様が細かくなります。
+- `(space-axes 2 0 1)`: 座標の並べ替え。木目やレンガの向きを変えます。
+
+横長の画像は `(render (height 750) (spp 128) (depth 3) (aspect 1.333333))` のように
+`aspect` (幅 / 高さ) を指定します。省略すると 3:4 の縦長です。
+
 ## SQM との違い
 
 - `diffuse` と `specular` は Alaya の点光源と平行光で計算します。

@@ -195,9 +195,8 @@ int main(int argc, char **argv) try {
 #ifdef ALAYA_CLOUDS
   W = (H * 16 / 9) & ~1;
 #endif
-#ifdef ALAYA_DR
-  W = H*4/3;
-  dr::setup(getenv("DR_CORE"));
+#ifdef ALAYA_ASPECT
+  W = int(H * ALAYA_ASPECT + .5f);
 #endif
   if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
     throw runtime_error("settings");

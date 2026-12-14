@@ -114,6 +114,7 @@ class Graph:
     version: str="0.2"
     ior: dict=field(default_factory=dict)  # glass materials only
     shaders: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
+    aspect: float=None  # width / height; None keeps the renderer's 3:4
 
     def flatten(self):
         def visit(name,parent,active):
@@ -157,6 +158,7 @@ class Graph:
 
 def read_graph(root,path):
     mats,lights,nodes,ior,shaders={},{},{},{},{}
+    aspect=None
     cam=cfg=None
     for kind,*parts in root[2:]:
         if kind=='camera' and cam is None:
@@ -169,7 +171,10 @@ def read_graph(root,path):
             cam=eye,at,up,fov
             continue
         if kind=='render' and cfg is None:
-            p=prop(parts,'height spp depth')
+            p=prop(parts,'height spp depth','aspect')
+            if 'aspect' in p:
+                aspect=scalar(p.pop('aspect'))
+                if not .25<=aspect<=4: raise ValueError('aspect must be in [0.25, 4]')
             cfg=Render(**{k:int(one(v)) for k,v in p.items()})
             if not (32<=cfg.height<=4096 and 1<=cfg.spp<=4096 and 0<=cfg.depth<=12):
                 raise ValueError('render limits')
@@ -228,7 +233,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -242,8 +247,9 @@ def write_graph(g,path):
         return str(t)
     eye,at,up,f=g.camera
     r=g.render
+    shape=f' (aspect {g.aspect})' if g.aspect else ''
     lines=[f'(scene (version {g.version})',f'  (camera (from {v(eye)}) (at {v(at)}) (up {v(up)}) (fov {f}))',
-           f'  (render (height {r.height}) (spp {r.spp}) (depth {r.depth}))']
+           f'  (render (height {r.height}) (spp {r.spp}) (depth {r.depth}){shape})']
     for name,(c,b,m) in g.materials.items():
         glass=f' (ior {g.ior[name]})' if name in g.ior else ''
         if name in g.shaders:
@@ -275,6 +281,7 @@ def write_graph(g,path):
 def compile_graph(g,generate,vec,num):
     """Generate only validated numeric literals. Pass paths as separate argv entries."""
     lines=['#define ALAYA_GRAPH 1']
+    if g.aspect: lines.append('#define ALAYA_ASPECT '+num(g.aspect))
     meshes,fields,assets=[],[],{}
     def table(typ,name,rows):
         lines.append(f'const vector<{typ}> {name}={{'+',\n'.join(rows)+'};')

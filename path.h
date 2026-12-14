@@ -208,9 +208,6 @@ FN F skyLight(F d) {
   float f = sat(d.z * 1.5f);
   return F{.92f, .89f, .8f} * (1 - f) + F{.29f, .54f, .97f} * f;
 }
-#ifdef ALAYA_DR
-#include "dr_bridge.hpp"
-#endif
 #ifdef ALAYA_CLOUDS
 #include "cloud_volume.hpp"
 #endif
@@ -392,9 +389,6 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
         n = n * (-1.f);
       m = t.m;
     }
-#ifdef ALAYA_DR
-    bool glazed=false;
-#endif
     Mat a = surface(m, p, n, cam.textureStrength);
 #ifdef ALAYA_DEVICE
     if(m>=11){
@@ -408,16 +402,6 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       if(m==11) slot=hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
       GraphMat mat=palette[slot];
       a={mat.color,mat.rough,mat.metal,mat.ior};
-#ifdef ALAYA_DR
-      auto binding=dr::bindings[slot];
-      if(binding.kind!=dr::plain) {
-        F value=dr::evaluate(binding,g,p,n,d,a.base);
-        if(binding.kind==dr::ceramic) {
-          result=result+value;
-          glazed=true;
-        } else a.base=value;
-      }
-#endif
     }
 #else
     if(m==11) a={fieldColor,.36f,0.f};
@@ -505,9 +489,6 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       if(dp(n,l)>0) through=shadowThrough(g,o,l,end);
       if(through.x>0 || through.y>0 || through.z>0) {
         F weight=evaluateBSDF(a,n,v,l,prob).weight;
-#ifdef ALAYA_DR
-        if(glazed) weight=a.base*(dp(n,l)*.31830989f);
-#endif
         result=result+energy*weight*light.power*(light.point ? 1.f/r2 : 1.f)*through;
       }
     }
@@ -525,9 +506,6 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
 #endif
 #endif
 #ifdef ALAYA_CLOUDS
-    return result;
-#endif
-#ifdef ALAYA_DR
     return result;
 #endif
     u = rand01(s);
@@ -569,12 +547,7 @@ FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
     unsigned s =
         (unsigned(j + 1) * 2654435761u) ^ (unsigned(k + 1) * 2246822519u);
     s |= 1u;
-#ifdef ALAYA_DR
-    const int grid=int(sqrt(float(c.spp))+.5f);
-    const float sx=(k%grid+.5f)/grid, sy=(k/grid+.5f)/grid;
-#else
     const float sx=rand01(s), sy=rand01(s);
-#endif
     float u = ((j % c.w) + sx - .5f * c.w) / c.h;
     float v = .5f - ((j / c.w) + sy) / c.h;
     F d = norm(c.right * u + c.up * v - c.front * 2.2f);
