@@ -79,9 +79,11 @@ def split_params(material, params):
 
 
 def sqm_dist():
-    dist = Path(os.environ.get("SQM_DIST", Path.home()/"Projects/sqm/dist")).expanduser()
-    if not all((dist/name).is_file() for name in ("dr_shader.h", "dr_shader_tls.c", "noise.cpp")):
-        raise ValueError(f"SQM headers not found at {dist}; set SQM_DIST")
+    """Folder with the shader ABI files: Alaya's own copy, or SQM_DIST to use another."""
+    dist = Path(os.environ.get("SQM_DIST") or ROOT/"dr_abi").expanduser()
+    if not all((dist/name).is_file() for name in ("dr_shader.h", "dr_shader_abi.h", "dr_shader_tls.c",
+                                                   "noise.h", "noise.cpp")):
+        raise ValueError(f"shader ABI files not found at {dist}")
     return dist.resolve()
 
 

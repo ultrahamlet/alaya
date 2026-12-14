@@ -19,7 +19,11 @@ model.py にあります。ワールド座標の模様なので、オブジェ�
 
 ## ボリュームシェーダー (雲、煙、炎)
 
-`./alaya clouds` の DR ボリュームは、従来どおりビルド済みのコアと SQM を使います
-(CPU のみ)。コアは環境変数 `DR_CORE`、`~/Projects/dr_sbcl/lib/shader-cloud.core`、
-`~/Projects/dr_sbcl/lib/shader.core` の順で選択します。SQM のビルド用ファイルは
-`SQM_DIST` (既定は `~/Projects/sqm/dist`) から読みます。
+`./alaya clouds` の DR ボリュームは、ビルド済みのコアを読み込みます (CPU のみ)。
+コアは環境変数 `DR_CORE`、`~/Projects/dr_sbcl/lib/shader-cloud.core`、
+`~/Projects/dr_sbcl/lib/shader.core` の順で選択します。
+
+## SQM との関係
+
+SQM のインストールは不要です。コアとの呼び出し規約に必要なファイルは
+[dr_abi](dr_abi/README.md) に写しがあります。

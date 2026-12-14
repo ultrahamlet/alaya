@@ -358,8 +358,11 @@ def main():
         extra = []
         env = os.environ.copy()
         if use_dr:
-            projects = Path.home() / "Projects"
-            sqm = Path(env.get("SQM_DIST", projects/"sqm/dist")).resolve()
+            from dr_lisp import sqm_dist
+            try:
+                sqm = sqm_dist()
+            except ValueError as exc:
+                parser.error(str(exc))
             env["DR_CORE"] = str(resolve_core(env.get("DR_CORE")))
             tls = folder / "tls.o"
             subprocess.run(["cc","-std=c11","-O2","-c",sqm/"dr_shader_tls.c","-o",tls],
