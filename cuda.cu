@@ -25,7 +25,11 @@ template<class T> T *upload(const vector<T>& data){
   return p;
 }
 void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
-            vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids) {
+            vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids
+#ifdef ALAYA_CLOUDS
+            ,const vector<float>& density,const vector<float>& sunlight
+#endif
+            ) {
   Primitive *tr;
   Bounds *bo;
   F *out;
@@ -33,6 +37,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   check(cudaMemGetInfo(&freeBytes,&totalBytes));
   size_t buffers=t.size()*sizeof(Primitive)+b.size()*sizeof(Bounds)+rgb.size()*sizeof(F);
   buffers+=balls.size()*sizeof(DBall)+cells.size()*sizeof(DCell)+ids.size()*sizeof(int);
+#ifdef ALAYA_CLOUDS
+  buffers+=(density.size()+sunlight.size())*sizeof(float);
+#endif
   if(freeBytes<buffers+(size_t(2048)<<20))
     throw runtime_error("CUDA reserve: insufficient free VRAM");
   check(cudaMalloc(&tr, t.size() * sizeof(Primitive)));
@@ -43,6 +50,11 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   check(cudaMemcpy(bo, b.data(), b.size() * sizeof(Bounds),
                    cudaMemcpyHostToDevice));
   Scene scene{tr,bo,upload(balls),upload(cells),upload(ids)};
+#ifdef ALAYA_CLOUDS
+  const float *gridDensity=upload(density), *gridSunlight=upload(sunlight);
+  check(cudaMemcpyToSymbol(cloud::deviceDensity,&gridDensity,sizeof(gridDensity)));
+  check(cudaMemcpyToSymbol(cloud::deviceSunlight,&gridSunlight,sizeof(gridSunlight)));
+#endif
   for (int i = 0; i < c.spp; i += 4) {
     launch<<<(rgb.size() + 127) / 128, 128>>>(scene, c, out, i);
     check(cudaGetLastError());
@@ -50,6 +62,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   }
   check(cudaMemcpy(rgb.data(), out, rgb.size() * sizeof(F),
                    cudaMemcpyDeviceToHost));
+#ifdef ALAYA_CLOUDS
+  cudaFree(const_cast<float*>(gridDensity));
+  cudaFree(const_cast<float*>(gridSunlight));
+#endif
   cudaFree(const_cast<DBall*>(scene.balls));
   cudaFree(const_cast<DCell*>(scene.cells));
   cudaFree(const_cast<int*>(scene.ids));

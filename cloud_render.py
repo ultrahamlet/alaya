@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from accelerator import check_cuda, device_code
 from dr_core import resolve_core
 from graph import Graph, compile_graph
 from run import png
@@ -276,6 +277,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--height", type=int)
     parser.add_argument("--spp", type=int)
+    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dr-volume", action="store_true")
     parser.add_argument("--time", type=float, default=0.)
     parser.add_argument("--wind", type=float, nargs=3, default=(.85, .1, .03))
@@ -343,6 +345,13 @@ def main():
                 volume += shader_source(settings.get("dr_volume"), args, settings["seed"])
             except ValueError as exc:
                 parser.error(str(exc))
+    if args.backend == "cuda":
+        if multiple or use_dr:
+            parser.error("the cuda backend supports only the built-in single cloud (no DR shaders or multi-volume)")
+        try:
+            check_cuda()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            parser.error(str(exc))
     with tempfile.TemporaryDirectory(prefix="cloud-", dir=Path("build").resolve()) as tmp:
         folder = Path(tmp)
         extra = []
@@ -359,9 +368,16 @@ def main():
         (folder/"field.inc").write_text(field)
         (folder/"cloud_scene.inc").write_text(volume)
         exe, ppm = folder/"cloud-render", folder/"image.ppm"
-        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-pthread",
-                        "-DALAYA_SDF", "-DALAYA_CLOUDS", "-I"+str(folder),
-                        "render.cpp", *extra, "-o", exe], check=True)
+        host = [os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-pthread",
+                "-DALAYA_SDF", "-DALAYA_CLOUDS", "-I"+str(folder)]
+        if args.backend == "cuda":
+            (folder/"device.inc").write_text(device_code(scene, generate, vec, num))
+            obj = folder/"host.o"
+            subprocess.run([*host, "-DGPU", "-c", "render.cpp", "-o", obj], check=True)
+            subprocess.run(["nvcc", "-std=c++17", "-O3", "-DALAYA_ACCEL", "-DALAYA_CLOUDS",
+                            "-arch=native", "-I"+str(folder), "cuda.cu", obj, "-o", exe], check=True)
+        else:
+            subprocess.run([*host, "render.cpp", *extra, "-o", exe], check=True)
         for frame in range(args.frames):
             elapsed = frame * args.time_scale / args.fps
             if multiple:

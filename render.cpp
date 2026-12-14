@@ -180,7 +180,11 @@ void load(string path,bool defer=false) {
 F narrow(V a) { return {float(a.x), float(a.y), float(a.z)}; }
 #ifdef GPU
 void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
-            vector<F> &,const vector<DBall>&,const vector<DCell>&,const vector<int>&);
+            vector<F> &,const vector<DBall>&,const vector<DCell>&,const vector<int>&
+#ifdef ALAYA_CLOUDS
+            ,const vector<float>&,const vector<float>&
+#endif
+            );
 static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
 #endif
 int main(int argc, char **argv) try {
@@ -315,7 +319,11 @@ int main(int argc, char **argv) try {
   }
 #endif
   if(balls.empty()){balls.push_back({});cells.push_back({});ids.push_back(0);}
-  gpuRun(t,b,cam,rgb,balls,cells,ids);
+  gpuRun(t,b,cam,rgb,balls,cells,ids
+#ifdef ALAYA_CLOUDS
+         ,cloud::density,cloud::sunlight
+#endif
+         );
 #else
   atomic<int> row{0};
   vector<thread> pool;

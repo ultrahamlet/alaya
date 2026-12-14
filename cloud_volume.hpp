@@ -40,24 +40,24 @@ constexpr int nx = 208, ny = 124, nz = 100;
 constexpr float extinction = 1.02f;
 constexpr F sunColor{1.f, .57f, .27f};
 constexpr F skyColor{.23f, .35f, .62f};
-const F lightDirection = norm(cloudSun);
+FN F lightDirection() { return norm(cloudSun); }
 
-inline float blend(float a, float b, float w) { return a + (b - a) * w; }
-inline F blend(F a, F b, float w) { return a + (b - a) * w; }
-inline float ramp(float lo, float hi, float v) {
+FN float blend(float a, float b, float w) { return a + (b - a) * w; }
+FN F blend(F a, F b, float w) { return a + (b - a) * w; }
+FN float ramp(float lo, float hi, float v) {
   const float t = sat((v-lo)/(hi-lo));
   return t*t*(3-2*t);
 }
-inline int index(int x, int y, int z) { return x + nx*(y + ny*z); }
+FN int index(int x, int y, int z) { return x + nx*(y + ny*z); }
 
 template <typename T>
-inline T sampleGrid(const std::vector<T> &grid, F p, F lower, F inverseSize) {
+FN T sampleGrid(const T *grid, F p, F lower, F inverseSize) {
   const F u = (p-lower)*inverseSize;
   if (u.x<0 || u.x>1 || u.y<0 || u.y>1 || u.z<0 || u.z>1) return T{};
   const F g{u.x*(nx-1), u.y*(ny-1), u.z*(nz-1)};
-  const int x = std::min(int(g.x),nx-2);
-  const int y = std::min(int(g.y),ny-2);
-  const int z = std::min(int(g.z),nz-2);
+  const int x = int(g.x) < nx-2 ? int(g.x) : nx-2;
+  const int y = int(g.y) < ny-2 ? int(g.y) : ny-2;
+  const int z = int(g.z) < nz-2 ? int(g.z) : nz-2;
   const float a = g.x-x, b = g.y-y, c = g.z-z;
   const int base = index(x,y,z);
   const T low = blend(blend(grid[base],grid[base+1],a),
@@ -67,7 +67,7 @@ inline T sampleGrid(const std::vector<T> &grid, F p, F lower, F inverseSize) {
                           blend(grid[high+nx],grid[high+nx+1],a),b),c);
 }
 
-inline bool clipBox(F origin, F ray, F lower, F upper, float &near, float &far) {
+FN bool clipBox(F origin, F ray, F lower, F upper, float &near, float &far) {
   for (int i=0; i<3; ++i) {
     const float d = i==0 ? ray.x : i==1 ? ray.y : ray.z;
     const float o = i==0 ? origin.x : i==1 ? origin.y : origin.z;
@@ -85,32 +85,33 @@ inline bool clipBox(F origin, F ray, F lower, F upper, float &near, float &far) 
   return true;
 }
 
-inline F sky(F d) {
+FN F sky(F d) {
   const float elevation=ramp(0,.53f,d.z);
-  const float alignment=fmax(0,dp(d,lightDirection));
+  const float alignment=fmax(0.f,dp(d,lightDirection()));
   F color=blend(F{.65f,.35f,.29f},F{.072f,.159f,.38f},elevation);
   color=color+sunColor*(.50f*pow(alignment,18.f)+.36f*pow(alignment,140.f));
   return color+sunColor*(6.f*ramp(.99982f,.99994f,alignment));
 }
 
 #ifdef ALAYA_GOD_RAYS
-const F hazeInverseSize{1/(hazeMax.x-hazeMin.x),1/(hazeMax.y-hazeMin.y),
-                        1/(hazeMax.z-hazeMin.z)};
-inline float hazeAt(F p) {
+FN F hazeInverseSize() {
+  return {1/(hazeMax.x-hazeMin.x),1/(hazeMax.y-hazeMin.y),1/(hazeMax.z-hazeMin.z)};
+}
+FN float hazeAt(F p) {
   const float altitude = (p.z-hazeBottom)/(hazeTop-hazeBottom);
-  const F uvw = (p-hazeMin)*hazeInverseSize;
+  const F uvw = (p-hazeMin)*hazeInverseSize();
   const float horizontal = fmin(fmin(uvw.x,1-uvw.x),fmin(uvw.y,1-uvw.y));
   return hazeDensity * ramp(0,.10f,horizontal)
        * ramp(0,.12f,altitude) * (1-ramp(.60f,1,altitude));
 }
 
-inline float hazePhase(F ray) {
+FN float hazePhase(F ray) {
   const float g = hazeAnisotropy;
-  const float mu = std::clamp(dp(ray,lightDirection),-1.f,1.f);
+  const float mu = fmin(1.f,fmax(-1.f,dp(ray,lightDirection())));
   return (1-g*g)/pow(1+g*g-2*g*mu,1.5f);
 }
 
-inline F hazeSource(float phase, float visibility) {
+FN F hazeSource(float phase, float visibility) {
   return skyColor*.18f + sunColor*(hazeIntensity*phase*visibility);
 }
 #endif
@@ -121,24 +122,51 @@ inline F hazeSource(float phase, float visibility) {
 #ifdef ALAYA_MULTI_VOLUME
 #include "multi_volume.hpp"
 #else
-const F invSize{1 / (cloudMax.x-cloudMin.x), 1 / (cloudMax.y-cloudMin.y),
-                1 / (cloudMax.z-cloudMin.z)};
+FN F invSize() {
+  return {1 / (cloudMax.x-cloudMin.x), 1 / (cloudMax.y-cloudMin.y),
+          1 / (cloudMax.z-cloudMin.z)};
+}
+// The host bakes both grids. A CUDA kernel reads device copies of them.
+#ifdef __CUDACC__
+__device__ const float *deviceDensity;
+__device__ const float *deviceSunlight;
+#else
 std::vector<float> density(nx * ny * nz);
 std::vector<float> sunlight(nx * ny * nz);
+#endif
+FN const float *densityData() {
+#ifdef __CUDA_ARCH__
+  return deviceDensity;
+#elif defined(__CUDACC__)
+  return nullptr;
+#else
+  return density.data();
+#endif
+}
+FN const float *sunlightData() {
+#ifdef __CUDA_ARCH__
+  return deviceSunlight;
+#elif defined(__CUDACC__)
+  return nullptr;
+#else
+  return sunlight.data();
+#endif
+}
 #ifdef ALAYA_DR_VOLUME
 // Allocate RGB storage only for a volume with emitting material.
 std::vector<F> emission;
 #endif
 
 template <typename T>
-inline T sample(const std::vector<T> &grid, F p) {
-  return sampleGrid(grid,p,cloudMin,invSize);
+FN T sample(const T *grid, F p) {
+  return sampleGrid(grid,p,cloudMin,invSize());
 }
 
-inline bool clip(F origin, F ray, float &near, float &far) {
+FN bool clip(F origin, F ray, float &near, float &far) {
   return clipBox(origin,ray,cloudMin,cloudMax,near,far);
 }
 
+#ifndef __CUDACC__
 inline float hash(int x, int y, int z) {
   uint32_t h = uint32_t(x)*0x83d2e73bu ^ uint32_t(y)*0xa24baed5u
              ^ uint32_t(z)*0x9fb21c65u ^ cloudSeed;
@@ -170,7 +198,7 @@ inline float volumeDensity(F p, F &emitted) {
   }
   if (envelope <= 0) return 0;
 #ifdef ALAYA_DR_VOLUME
-  return drvolume::field.sample(p,envelope,(p.z-cloudMin.z)*invSize.z,emitted);
+  return drvolume::field.sample(p,envelope,(p.z-cloudMin.z)*invSize().z,emitted);
 #else
   const F warped = p + F{noise(p*.19f),noise(p*.19f+F{11,3,4}),
                            noise(p*.19f+F{-2,7,9})}*1.7f;
@@ -184,12 +212,12 @@ inline float volumeDensity(F p, F &emitted) {
 #ifdef ALAYA_GOD_RAYS
 inline float sunOpticalDepth(F p) {
   float near = 0, far = std::numeric_limits<float>::infinity();
-  if (!clip(p,lightDirection,near,far)) return 0;
+  if (!clip(p,lightDirection(),near,far)) return 0;
   const int count = std::clamp(int(ceil((far-near)/.75f)),1,256);
   const float step = (far-near)/count;
   float opticalDepth = 0;
   for (int k=0; k<count && opticalDepth<14; ++k)
-    opticalDepth += sample(density,p+lightDirection*(near+(k+.5f)*step))*step;
+    opticalDepth += sample(density.data(),p+lightDirection()*(near+(k+.5f)*step))*step;
   return opticalDepth;
 }
 #endif
@@ -230,7 +258,7 @@ inline void bake(Scene) {
         float opticalDepth = 0;
         constexpr float step = .75f;
         for (int k=0; k<52; ++k) {
-          opticalDepth += sample(density,p+lightDirection*((k+.5f)*step))*step;
+          opticalDepth += sample(density.data(),p+lightDirection()*((k+.5f)*step))*step;
           if (opticalDepth > 14) break;
         }
         sunlight[i]=opticalDepth;
@@ -238,13 +266,15 @@ inline void bake(Scene) {
       }
 }
 
-inline F composite(F background, F origin, F ray, float far) {
+#endif
+
+FN F composite(F background, F origin, F ray, float far) {
   float near=0;
   if (!clip(origin,ray,near,far)) return background;
   constexpr float maxStep=.22f;
   const int count=int(ceil((far-near)/maxStep));
   const float step=(far-near)/count;
-  const float alignment=fmax(0,dp(ray,lightDirection));
+  const float alignment=fmax(0.f,dp(ray,lightDirection()));
   const float forward=.85f+1.30f*pow(alignment,12.f);
 #ifdef ALAYA_GOD_RAYS
   const float phase = hazePhase(ray);
@@ -253,14 +283,14 @@ inline F composite(F background, F origin, F ray, float far) {
   F light{0,0,0};
   for (int i=0; i<count && transmission>.003f; ++i) {
     const F p=origin+ray*(near+(i+.5f)*step);
-    const float rho=sample(density,p);
+    const float rho=sample(densityData(),p);
 #ifdef ALAYA_GOD_RAYS
     const float fog = hazeAt(p);
     if (rho<.0002f && fog<=0.f) continue;
 #else
     if (rho<.0002f) continue;
 #endif
-    const float optical=sample(sunlight,p);
+    const float optical=sample(sunlightData(),p);
     const float shadow=exp(-optical*extinction);
     const float diffuse=exp(-optical*.21f);
     const float height=ramp(cloudMin.z,cloudMax.z,p.z);
@@ -273,7 +303,7 @@ inline F composite(F background, F origin, F ray, float far) {
     } else {
       source=source*drTint;
     }
-    if (!emission.empty()) source=source+sample(emission,p);
+    if (!emission.empty()) source=source+sample(emission.data(),p);
 #endif
 #ifdef ALAYA_GOD_RAYS
     if (fog>0.f) {
