@@ -1,3 +1,4 @@
+import re
 """Alaya v0.2 scene graph, with local XYZ rotations and uniform scales."""
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -190,9 +191,12 @@ def read_graph(root,path):
             mats[name]=c,r,m
             if 'shader' in p:
                 if 'ior' in p: raise ValueError('a material takes ior or shader, not both')
-                from dr_lisp import source_file
                 source,*params=p['shader']
-                shaders[name]=(source_file(source,path.parent),
+                if not isinstance(source,str) or not re.fullmatch(r'[A-Za-z0-9_./-]+',source):
+                    raise ValueError('invalid shader name')
+                # A .lisp file is relative to the scene. A bare name is looked up in a core or dr_sbcl.
+                if source.endswith('.lisp'): source=(path.parent/source).resolve()
+                shaders[name]=(source,
                                [(k,[float(x) for x in v]) for k,*v in params])
             if 'ior' in p:
                 ior[name]=scalar(p['ior'])
@@ -255,7 +259,7 @@ def write_graph(g,path):
         if name in g.shaders:
             source,params=g.shaders[name]
             values=''.join(f' ({k} {v(x)})' for k,x in params)
-            glass=f' (shader {quote(os.path.relpath(source,path.parent))}{values})'
+            glass=f' (shader {quote(os.path.relpath(source,path.parent) if isinstance(source,Path) else source)}{values})'
         lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass})')
     for name,(k,a,c,i) in g.lights.items():
         lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')

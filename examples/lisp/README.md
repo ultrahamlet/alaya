@@ -1,31 +1,58 @@
-# Lisp シェーダー (dr_sbcl 連携)
+# dr_sbcl のシェーダーを Alaya で使う
 
-`dr_sbcl` の `:surface` シェーダーを、Alaya のパストレーサー (CPU / CUDA) で使います。
-`.lisp` を SBCL で C に変換し、描画のたびに一緒にコンパイルします。SQM と
-`shader.core` は不要です。
-
-## 準備
-
-- SBCL (`SBCL` で場所を指定できます)
-- `dr_sbcl` の checkout。既定は `~/Projects/dr_sbcl`、別の場所は `DR_HOME`
-
-```sh
-BACKEND=cuda ./alaya examples/lisp/Shaders.alaya build/Shaders.png
-DR_HOME=/Users/user/dr_sbcl ./alaya examples/lisp/Shaders.alaya build/Shaders.png
-```
-
-## 材質への指定
+`dr_sbcl` の `.lisp` サーフェスシェーダーを、Alaya の材質に指定できます。
 
 ```lisp
-(material "wood" (color .5 .3 .1) (roughness .5) (metallic 0)
-  (shader "wood" (ring-scale 6)))
-(material "mine" (color .8 .8 .8) (roughness .4) (metallic 0)
-  (shader "stripes.lisp" (frequency 2.5)))
+(material "wood"    (color .9 .9 .9) (shader "wood" (ring-scale 14)))
+(material "stripes" (color .9 .85 .7) (shader "stripes.lisp" (frequency 3)))
 ```
 
-名前だけなら `DR_HOME/shader/名前.lisp`、`.lisp` で終わるならシーンからの相対パスです。
-`color` はシェーダーの `Cs` になります。パラメータは float、point、color に対応します。
-`.lisp` を書き換えると、次の描画に反映されます。
+- `"wood"` のような名前だけの指定は、`dr_sbcl` のシェーダーです。
+- `.lisp` で終わる指定は、シーンファイルから見た相対パスです。
+- 括弧の中はシェーダーの引数です。色と点は数値を3つ書きます。
+
+## シェーダーコア (CPU)
+
+CPU の描画は SQM と同じく、ビルド済みの**シェーダーコア**を実行時に読み込みます。
+コアはレンダラーと別のファイルなので、コアだけを渡したり、入れ替えたりできます。
+描画には SBCL も `.lisp` のソースも要りません。
+
+コアを探す順番は次のとおりです。先に見つかったシェーダーを使います。
+
+1. シーンが指定した `.lisp` と同じ場所の `.core` (`stripes.lisp` なら `stripes.core`)
+2. 環境変数 `DR_CORE` (`:` 区切りで複数指定可)。未指定なら `$DR_HOME/lib/shader.core`
+
+コアを作るコマンドです。SBCL と `dr_sbcl` が必要です。
+
+```sh
+./alaya core examples/lisp/stripes.core examples/lisp/stripes.lisp   # .lisp から
+./alaya core build/mine.core wood marble brick                        # dr_sbcl の名前から
+```
+
+`dr_sbcl` の全シェーダーのコア (`lib/shader.core`) は、`dr_sbcl` で
+`sbcl --script build-all.lisp` を実行して作ります。SQM 用にビルドしたコアも、そのまま使えます。
+
+- シーンの `.lisp` にコアがまだないときは、最初の描画で自動的に作ります。
+- `.lisp` を書き換えたら、上のコマンドでコアを作り直してください。古いときは警告が出ます。
+- コアは OS と CPU ごとに別です。リポジトリには入れていません (`.gitignore`)。
+- ビルドには SQM の `dist` フォルダーのヘッダーを使います (`SQM_DIST`、既定は `~/Projects/sqm/dist`)。
+
+## CUDA
+
+GPU は CPU 用のコアを読み込めません。`BACKEND=cuda` のときは、`.lisp` を C に変換して
+レンダラーと一緒にコンパイルします。SBCL と `dr_sbcl` のソースが毎回必要で、
+`.lisp` の変更は次の描画に反映されます。
+
+## 実行
+
+```sh
+./alaya examples/lisp/Shaders.alaya build/Shaders.png
+BACKEND=cuda ./alaya examples/lisp/Shaders.alaya build/Shaders.png
+```
+
+`dr_sbcl` の場所は `DR_HOME` (既定は `~/Projects/dr_sbcl`)、SBCL は `SBCL` で指定できます。
+
+## 共通の指定
 
 どのシェーダーにも次の二つを指定できます。模様が読む座標 `Pg` を変えます。
 
@@ -40,7 +67,9 @@ DR_HOME=/Users/user/dr_sbcl ./alaya examples/lisp/Shaders.alaya build/Shaders.pn
 - `diffuse` と `specular` は Alaya の点光源と平行光で計算します。
 - `ambient` の係数はパストレースの間接光に、`trace` の係数は鏡面反射になります。
   シェーダーがこの二つに対して線形であることを前提にします。
-- ノイズは Alaya 独自の実装なので、模様の細部は SQM と一致しません。
-- 透過 (`Oi`) と屈折、テクスチャ、`links`、`pbr` には対応していません。
-  `:volume`、`:displacement`、`:light` シェーダーも使えません。
+- ノイズは SQM と同じ Perlin ノイズです。CUDA の `vnoise` と `vfbm` だけは近似です。
+- 透過 (`Oi`) と屈折、テクスチャ、`links`、`pbr`、`occlusion` には対応していません。
+  ガラスは材質の `(ior 1.5)` を使ってください。
+- `:displacement`、`:light` シェーダーは使えません。`:volume` は `./alaya clouds` で使います。
 - 座標変換はすべてワールド座標です。メッシュの UV はありません。
+- Metal には対応していません。

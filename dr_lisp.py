@@ -1,9 +1,14 @@
-"""Turn dr_sbcl .lisp surface shaders into a header for the CPU and CUDA renderers."""
+"""dr_sbcl surface shaders for Alaya.
+
+CPU: shader cores are loaded at run time (core_table, core_paths, build_core).
+CUDA: the .lisp sources are translated to C and compiled in (header).
+"""
 import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -31,17 +36,120 @@ def sbcl():
     return [exe, *(["--core", str(core)] if core.is_file() else [])], env
 
 
-def source_file(name, scene_dir):
-    """A .lisp path is relative to the scene; a bare name comes from DR_HOME/shader."""
-    if name.endswith(".lisp"):
-        path = (scene_dir/name).resolve()
-    elif re.fullmatch(r"[A-Za-z0-9_-]+", name):
-        path = dr_home()/"shader"/(name+".lisp")
+def source_file(spec):
+    """The .lisp source: a Path as given by the scene, or a bare name in DR_HOME/shader."""
+    if isinstance(spec, Path):
+        path = spec
+    elif re.fullmatch(r"[A-Za-z0-9_-]+", spec):
+        path = dr_home()/"shader"/(spec+".lisp")
     else:
-        raise ValueError("invalid shader name "+name)
+        raise ValueError("invalid shader name "+spec)
     if not path.is_file():
         raise ValueError(f"shader source not found: {path}")
     return path
+
+
+def shader_name(spec):
+    """The name a shader has inside a core."""
+    if isinstance(spec, Path):
+        found = re.search(r"\(make-shader\s+([A-Za-z0-9_-]+)", spec.read_text()) if spec.is_file() else None
+        spec = found.group(1) if found else spec.stem
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", spec):
+        raise ValueError("invalid shader name "+spec)
+    return spec.lower().replace("-", "_")
+
+
+def split_params(material, params):
+    """Separate the Pg placement options from the shader's own parameters."""
+    space = {"space-scale": [1.], "space-axes": [0., 1., 2.]}
+    own = []
+    for key, values in params:
+        key = key.lower()
+        if not all(map(math.isfinite, values)):
+            raise ValueError(f"{material}: wrong value for {key}")
+        if key in space:
+            if len(values) != len(space[key]):
+                raise ValueError(f"{material}: wrong value for {key}")
+            if key == "space-axes" and any(v not in (0, 1, 2) for v in values):
+                raise ValueError(f"{material}: space-axes takes 0, 1 or 2")
+            space[key] = values
+        else:
+            own.append((key, values))
+    return own, space["space-scale"][0], [int(v) for v in space["space-axes"]]
+
+
+def sqm_dist():
+    dist = Path(os.environ.get("SQM_DIST", Path.home()/"Projects/sqm/dist")).expanduser()
+    if not all((dist/name).is_file() for name in ("dr_shader.h", "dr_shader_tls.c", "noise.cpp")):
+        raise ValueError(f"SQM headers not found at {dist}; set SQM_DIST")
+    return dist.resolve()
+
+
+def core_paths(scene):
+    """Cores to load, first match wins: next to a scene's .lisp, then DR_CORE or dr_sbcl's."""
+    paths = []
+    for spec in dict.fromkeys(spec for spec, _ in scene.shaders.values() if isinstance(spec, Path)):
+        core = spec.with_suffix(".core")
+        if not core.is_file():
+            # A scene's own shader has no core yet: build it once. An existing core is never replaced.
+            build_core(core, [str(source_file(spec))])
+            print(f"built {core}", file=sys.stderr)
+        elif spec.is_file() and spec.stat().st_mtime > core.stat().st_mtime:
+            print(f"warning: {spec.name} is newer than {core.name}; rebuild it with ./alaya core {core} {spec}",
+                  file=sys.stderr)
+        paths.append(core)
+    listed = os.environ.get("DR_CORE")
+    if listed:
+        paths += [Path(p).expanduser() for p in listed.split(":") if p]
+    else:
+        home = Path(os.environ.get("DR_HOME", Path.home()/"Projects/dr_sbcl")).expanduser()
+        paths.append(home/"lib/shader.core")
+    found = []
+    for path in paths:
+        if path.is_file() and path.resolve() not in found:
+            found.append(path.resolve())
+    if not found:
+        raise ValueError("no shader core found (" + ", ".join(map(str, paths))
+                         + "); set DR_CORE or build one with ./alaya core")
+    if any(":" in str(p) for p in found):
+        raise ValueError("core paths cannot contain ':'")
+    return found
+
+
+def core_table(scene):
+    """drcore.inc: which shader and parameters each material slot uses."""
+    slots = list(scene.materials)
+    lines, rows = [], []
+    for i, (material, (spec, params)) in enumerate(scene.shaders.items()):
+        own, scale, axes = split_params(material, params)
+        if any(len(values) not in (1, 3) for _, values in own):
+            raise ValueError(f"{material}: parameters take one or three numbers")
+        entries = ", ".join('{"%s", %d, {%s}}' % (key.upper(), len(values), ", ".join(repr(float(v)) for v in values))
+                            for key, values in own)
+        lines.append(f"static const CoreParam coreParams{i}[] = {{{entries or '{nullptr, 0, {0}}'}}};")
+        rows.append(f'  {{{slots.index(material)}, "{shader_name(spec)}", coreParams{i}, {len(own)}, '
+                    f'{float(scale)!r}, {{{axes[0]}, {axes[1]}, {axes[2]}}}}}')
+    return "\n".join(lines) + "\nstatic const CoreMaterial coreMaterials[] = {\n" + ",\n".join(rows) + "\n};\n"
+
+
+def build_core(out, items):
+    """Build shaders (bare dr_sbcl names or .lisp files) into one core file."""
+    files = [source_file(Path(item).resolve() if item.endswith(".lisp") else item) for item in items]
+    command, env = sbcl()
+    env["DR_HOME"] = str(dr_home())
+    with tempfile.TemporaryDirectory(prefix="drcore-") as tmp:
+        run = subprocess.run([*command, "--script", str(ROOT/"dr_build.lisp"), tmp+"/", *map(str, files)],
+                             env=env, capture_output=True, text=True, timeout=1800)
+        names = re.findall(r"^ALAYA-SHADER (\S+)$", run.stdout, re.M)
+        built = Path(tmp)/"out.core"
+        missing = [n for n in names if not (Path(tmp)/(n+".o")).is_file()]
+        if run.returncode or not built.is_file() or missing or len(names) < len(files):
+            raise ValueError(f"core build failed {missing}\n{(run.stderr or run.stdout)[-3000:]}")
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(built, out)
+        out.chmod(0o755)
+    return names
 
 
 def translate(files):
@@ -79,7 +187,8 @@ def rewrite(name, code):
 def header(scene):
     """C++ for every shader the scene's materials use."""
     slots = list(scene.materials)
-    used = sorted({entry[0] for entry in scene.shaders.values()})
+    resolved = {material: (source_file(spec), params) for material, (spec, params) in scene.shaders.items()}
+    used = sorted({entry[0] for entry in resolved.values()})
     translated = translate(used)
     ids, args, lines = {}, {}, []
     for index, file in enumerate(used):
@@ -88,30 +197,21 @@ def header(scene):
         args[file], body = rewrite(name, code)
         lines.append(f"namespace shader{index} {{  // {file.name}\n{body}\n}}")
     lines.append("FN int shaderFor(int slot) {\n  switch (slot) {")
-    for material, (file, _) in scene.shaders.items():
+    for material, (file, _) in resolved.items():
         lines.append(f"    case {slots.index(material)}: return {ids[file]};")
     lines.append("    default: return -1;\n  }\n}")
     lines.append("FN void run(int slot, Context *sgv) {\n  switch (slot) {")
-    for material, (file, params) in scene.shaders.items():
+    for material, (file, params) in resolved.items():
         lines.append(f"    case {slots.index(material)}: {{\n      shader{ids[file]}::init(sgv);")
         order = list(args[file])
-        space = {"space-scale": [1.], "space-axes": [0., 1., 2.]}
-        for key, values in params:
-            key = key.lower()
-            if key in space:
-                if len(values) != len(space[key]) or not all(map(math.isfinite, values)):
-                    raise ValueError(f"{material}: wrong value for {key}")
-                if key == "space-axes" and any(v not in (0, 1, 2) for v in values):
-                    raise ValueError(f"{material}: space-axes takes 0, 1 or 2")
-                space[key] = values
-                continue
+        own, scale, axes = split_params(material, params)
+        for key, values in own:
             if key not in order:
                 raise ValueError(f"{material}: {file.name} has no parameter {key}; it has {', '.join(order)}")
-            if len(values) != (1 if args[file][key] == "f" else 3) or not all(map(math.isfinite, values)):
+            if len(values) != (1 if args[file][key] == "f" else 3):
                 raise ValueError(f"{material}: wrong value for {key}")
             for i, value in enumerate(values):
                 lines.append(f"      sgv->surfaceArgs[{order.index(key)}][{i}] = {float(value)!r}f;")
-        scale, axes = space["space-scale"][0], [int(v) for v in space["space-axes"]]
         if scale != 1 or axes != [0, 1, 2]:
             # Solid textures read Pg, so this sets their size and grain direction.
             lines.append("      { const float q[3] = {sgv->Pg[0], sgv->Pg[1], sgv->Pg[2]};")
@@ -120,3 +220,13 @@ def header(scene):
         lines.append(f"      shader{ids[file]}::shade(sgv);\n      break;\n    }}")
     lines.append("    default: break;\n  }\n}")
     return "\n".join(lines)+"\n"
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit("usage: ./alaya core OUT.core SHADER...   (dr_sbcl shader names or .lisp files)")
+    try:
+        built = build_core(sys.argv[1], sys.argv[2:])
+    except ValueError as exc:
+        sys.exit(str(exc))
+    print(f"{sys.argv[1]}: {' '.join(built)}")

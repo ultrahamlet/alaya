@@ -195,6 +195,9 @@ int main(int argc, char **argv) try {
 #ifdef ALAYA_CLOUDS
   W = (H * 16 / 9) & ~1;
 #endif
+#ifdef ALAYA_LISP_CORE
+  drl::load(getenv("DR_CORE"));
+#endif
 #ifdef ALAYA_ASPECT
   W = int(H * ALAYA_ASPECT + .5f);
 #endif

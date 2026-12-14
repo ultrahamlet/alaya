@@ -91,23 +91,34 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     chosen=('metal' if sys.platform=='darwin' else 'cuda') if requested=='auto' else requested
     base=['c++','-std=c++17','-O3','-pthread','-I'+str(folder)]
     lisp=[]
-    if getattr(scene,'shaders',None):
+    shaded=bool(getattr(scene,'shaders',None))
+    if shaded:
         if chosen not in ('cpu','cuda'):
-            raise ValueError('.lisp shaders need the cpu or cuda backend')
+            raise ValueError('DR shaders need the cpu or cuda backend')
         import dr_lisp
-        (folder/'drshaders.inc').write_text(dr_lisp.header(scene))
-        lisp=['-DALAYA_LISP']
-        base+=lisp
+    def core_build():
+        # CPU: shader cores stay separate and are loaded at run time, as in SQM.
+        sqm=dr_lisp.sqm_dist()
+        (folder/'drcore.inc').write_text(dr_lisp.core_table(scene))
+        tls=folder/'tls.o'
+        run(['cc','-std=c11','-O2','-c',str(sqm/'dr_shader_tls.c'),'-o',str(tls)])
+        flags=['-DALAYA_LISP','-DALAYA_LISP_CORE','-I'+str(sqm),str(sqm/'noise.cpp'),str(tls),
+               '-Wl,-export_dynamic' if sys.platform=='darwin' else '-rdynamic','-ldl']
+        return flags,{**os.environ,'DR_CORE':':'.join(map(str,dr_lisp.core_paths(scene)))}
     exe=folder/'render'
     def run(cmd):
         subprocess.run(cmd,check=True)
     try:
         if chosen=='cuda': check_cuda()
         if chosen=='metal' and sys.platform!='darwin':raise RuntimeError('Metal requires macOS')
+        if chosen=='cuda' and shaded:
+            # A GPU cannot load a CPU library, so the shaders are compiled in.
+            (folder/'drshaders.inc').write_text(dr_lisp.header(scene))
+            lisp=['-DALAYA_LISP']
         if chosen!='cpu':
             (folder/'device.inc').write_text(device_code(scene,generate,vec,num))
             obj=folder/'host.o'
-            run(base+['-DALAYA_SDF','-DGPU','-c','render.cpp','-o',obj])
+            run(base+lisp+['-DALAYA_SDF','-DGPU','-c','render.cpp','-o',obj])
             if chosen=='metal':
                 run(base+['-DALAYA_ACCEL','-fobjc-arc','metal.mm',obj,'-framework','Metal',
                           '-framework','Foundation','-o',exe])
@@ -123,7 +134,8 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
         print(f'{chosen} unavailable ({exc}), falling back to CPU',file=sys.stderr)
         chosen='cpu'
     if chosen=='cpu':
-        run(base+['-DALAYA_SDF','render.cpp','-o',exe])
-        run([exe,*args])
+        flags,env=core_build() if shaded else ([],None)
+        run(base+['-DALAYA_SDF','render.cpp',*flags,'-o',exe])
+        subprocess.run([exe,*args],check=True,env=env)
     print('Alaya backend='+chosen,file=sys.stderr)
     return chosen

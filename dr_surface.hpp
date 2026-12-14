@@ -1,5 +1,15 @@
-// Runtime for dr_sbcl surface shaders inside the path tracer (CPU and CUDA).
-// The generated shader code calls <name>_(context, ...) in place of SQM's stf table.
+// Runtime for dr_sbcl surface shaders inside the path tracer.
+// CUDA: the shaders are translated to C and compiled in (drshaders.inc); they
+// call <name>_(context, ...) in place of SQM's stf table.
+// CPU (ALAYA_LISP_CORE): shader.core is loaded at run time, as in SQM (dr_host.hpp).
+#ifdef ALAYA_LISP_CORE
+#include <dlfcn.h>
+#include "dr_shader.h"
+#include "noise.h"
+extern "C" {
+DRSTF stf{};
+}
+#endif
 namespace drl {
 typedef float Float;
 typedef Float Vector[3];
@@ -92,46 +102,58 @@ FN void world_(Context *, Float *o, const Float *p) { put(o, V(p)); }
 FN void object_(Context *, Float *o, const Float *p) { put(o, V(p)); }
 FN float depth_(Context *sgv, const Float *p) { F d = V(p) - V(sgv->E); return sqrtf(dp(d, d)); }
 
-// Gradient noise in [0, 1], like RenderMan's noise(). Not SQM's exact field.
-FN float lattice(int x, int y, int z, float a, float b, float c) {
-  unsigned h = unsigned(x) * 0x8da6b343u ^ unsigned(y) * 0xd8163841u ^ unsigned(z) * 0xcb1ab31fu;
-  h ^= h >> 13; h *= 0x7feb352du; h ^= h >> 16;
-  const int g = h & 15;
-  const float u = g < 8 ? a : b, v = g < 4 ? b : g == 12 || g == 14 ? a : c;
-  return (g & 1 ? -u : u) + (g & 2 ? -v : v);
+// Ken Perlin's reference noise with the permutation SQM uses, so patterns
+// match SQM. vnoise and vfbm are approximations on CUDA.
+FN int perm(int i) {
+  static const unsigned char table[256] = {151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104,218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180};
+  return table[i & 255];
 }
 FN float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
-FN float lerp1(float a, float b, float t) { return a + (b - a) * t; }
-FN float noiseAt(F p) {
-  const float fx = floorf(p.x), fy = floorf(p.y), fz = floorf(p.z);
-  const int x = int(fx), y = int(fy), z = int(fz);
-  const float a = p.x - fx, b = p.y - fy, c = p.z - fz, u = fade(a), v = fade(b), w = fade(c);
-  const float n = lerp1(
-      lerp1(lerp1(lattice(x, y, z, a, b, c), lattice(x + 1, y, z, a - 1, b, c), u),
-            lerp1(lattice(x, y + 1, z, a, b - 1, c), lattice(x + 1, y + 1, z, a - 1, b - 1, c), u), v),
-      lerp1(lerp1(lattice(x, y, z + 1, a, b, c - 1), lattice(x + 1, y, z + 1, a - 1, b, c - 1), u),
-            lerp1(lattice(x, y + 1, z + 1, a, b - 1, c - 1), lattice(x + 1, y + 1, z + 1, a - 1, b - 1, c - 1), u), v),
-      w);
-  return sat(.5f + .5f * n);
+FN float lerp1(float t, float a, float b) { return a + t * (b - a); }
+FN float grad(int h, float x, float y, float z) {
+  const int hh = h & 15;
+  const float u = hh < 8 ? x : y, v = hh < 4 ? y : (hh == 12 || hh == 14 ? x : z);
+  return ((hh & 1) ? -u : u) + ((hh & 2) ? -v : v);
 }
-FN F noise3At(F p) { return {noiseAt(p), noiseAt(p + F{19.1f, 7.3f, 3.7f}), noiseAt(p + F{5.2f, 13.9f, 11.4f})}; }
-FN float fnoisef_(Context *, float x) { return noiseAt({x, .37f, .71f}); }
+FN float perlin(float x, float y, float z) {
+  const int X = int(floorf(x)) & 255, Y = int(floorf(y)) & 255, Z = int(floorf(z)) & 255;
+  x -= floorf(x); y -= floorf(y); z -= floorf(z);
+  const float u = fade(x), v = fade(y), w = fade(z);
+  const int A = perm(X) + Y, AA = perm(A) + Z, AB = perm(A + 1) + Z;
+  const int B = perm(X + 1) + Y, BA = perm(B) + Z, BB = perm(B + 1) + Z;
+  return lerp1(w,
+      lerp1(v, lerp1(u, grad(perm(AA), x, y, z), grad(perm(BA), x - 1, y, z)),
+               lerp1(u, grad(perm(AB), x, y - 1, z), grad(perm(BB), x - 1, y - 1, z))),
+      lerp1(v, lerp1(u, grad(perm(AA + 1), x, y, z - 1), grad(perm(BA + 1), x - 1, y, z - 1)),
+               lerp1(u, grad(perm(AB + 1), x, y - 1, z - 1), grad(perm(BB + 1), x - 1, y - 1, z - 1))));
+}
+FN float noiseAt(F p) { return .5f * (1 + perlin(p.x, p.y, p.z)); }
+FN float fnoisef_(Context *, float x) { return .5f * (1 + perlin(x, .5f, .5f)); }
 FN float fnoisep_(Context *, const Float *p) { return noiseAt(V(p)); }
-FN float vnoise_(Context *, const Float *p) { return noiseAt(V(p)); }
-FN void pnoisef_(Context *, Float *o, float x) { put(o, noise3At({x, .37f, .71f})); }
-FN void cnoisef_(Context *, Float *o, float x) { put(o, noise3At({x, .37f, .71f})); }
-FN void pnoisep_(Context *, Float *o, const Float *p) { put(o, noise3At(V(p))); }
-FN void cnoisep_(Context *, Float *o, const Float *p) { put(o, noise3At(V(p))); }
-FN float fbm(F p, int octaves) {
-  float sum = 0, amp = .5f;
-  for (int i = 0; i < octaves && i < 12; i++, amp *= .5f, p = p * 2.f) sum += amp * noiseAt(p);
+FN void pnoisef_(Context *, Float *o, float x) {
+  put(o, {.5f * (1 + perlin(x, .5f, .5f)), .5f * (1 + perlin(x + 31.7f, .5f, .5f)),
+          .5f * (1 + perlin(x + 67.3f, .5f, .5f))});
+}
+FN void cnoisef_(Context *sgv, Float *o, float x) { pnoisef_(sgv, o, x); }
+FN void pnoisep_(Context *, Float *o, const Float *p) {
+  put(o, {noiseAt(V(p)), noiseAt(V(p) + F{17.3f, 0, 0}), noiseAt(V(p) + F{0, 31.7f, 0})});
+}
+FN void cnoisep_(Context *sgv, Float *o, const Float *p) { pnoisep_(sgv, o, p); }
+FN int octaveCount(float n) {
+  const int k = n >= 1 ? int(n) : 5;
+  return k < 1 ? 1 : k > 12 ? 12 : k;
+}
+FN float turbulence_(Context *, const Float *p, float n) {
+  float sum = 0, f = 1, amp = 1;
+  for (int i = 0, k = octaveCount(n); i < k; i++, f *= 2, amp *= .5f)
+    sum += amp * fabsf(perlin(p[0] * f, p[1] * f, p[2] * f));
   return sum;
 }
-FN float vfbm_(Context *, const Float *p, float n) { return fbm(V(p), int(n) < 1 ? 1 : int(n)); }
-FN float turbulence_(Context *, const Float *p, float n) {
+FN float vnoise_(Context *, const Float *p) { return noiseAt(V(p)); }
+FN float vfbm_(Context *, const Float *p, float n) {
   F q = V(p);
-  float sum = 0, amp = 1;
-  for (int i = 0; i < int(n) && i < 12; i++, amp *= .5f, q = q * 2.f) sum += amp * fabsf(2 * noiseAt(q) - 1);
+  float sum = 0, amp = .5f;
+  for (int i = 0, k = octaveCount(n); i < k; i++, amp *= .5f, q = q * 2.02f) sum += amp * noiseAt(q);
   return sum;
 }
 
@@ -198,7 +220,11 @@ FN float shadow_(Context *, const Float *) { return 1; }
 FN float occlusion_(Context *, const Float *, const Float *, float, float, float) { return 1; }
 FN float curvature_(Context *, float) { return 0; }
 
+#ifdef ALAYA_LISP_CORE
+#include "dr_host.hpp"
+#else
 #include "drshaders.inc"
+#endif
 
 struct Shade {
   F direct, diffuse, reflect, mirror;

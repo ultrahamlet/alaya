@@ -2,7 +2,8 @@
 
 ## サーフェスシェーダー
 
-`dr_sbcl` の `.lisp` を材質に指定して使います。CPU と CUDA で動き、SQM は不要です。
+`dr_sbcl` の `.lisp` を材質に指定して使います。CPU は SQM と同じシェーダーコアを
+実行時に読み込み、CUDA は `.lisp` をレンダラーに組み込みます。
 指定方法は [examples/lisp/README.md](examples/lisp/README.md) を参照してください。
 
 リビングのデモは wood / marble / brick / ceramic を使います。
