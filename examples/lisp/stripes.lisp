@@ -1,0 +1,20 @@
+;;; stripes — a minimal Alaya example of a surface shader written here.
+(setq stripes-shader
+(make-shader stripes :keyword :surface
+      (((Ka float) 1)
+       ((Kd float) 0.9)
+       ((Ks float) 0.3)
+       ((roughness float) 0.05)
+       ((frequency float) 3)
+       ((stripe-color color) (make-color 0.75 0.05 0.03)))
+  (enter (((Nf point) (faceforward (normalize N) I))
+          ((Ir point) (normalize (- I)))
+          ((w float) (* (zcomp P) frequency))
+          ((band float) 0))
+    (setvar band (step 0.5 (- w (floor w))))
+    (setvar Oi Os)
+    (setvar Ci (+ (* (mix Cs stripe-color band) (+ (* Ka (ambient)) (* Kd (diffuse Nf))))
+                  (* Ks (specular Nf Ir roughness))))
+)))
+(compile-shader stripes-shader)
+(append-shader stripes-shader)

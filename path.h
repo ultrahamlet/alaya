@@ -144,6 +144,7 @@ FN float noise3(F v) {
 struct Mat {
   F base;
   float rough, metallic;
+  float ior;   // 0 = opaque; otherwise glass with this index relative to outside
 };
 FN Mat surface(int m, F p, F n, float textureStrength) {
   Mat a = {{.83f, .74f, .57f}, .79f, 0};
@@ -276,9 +277,70 @@ FN F bounceVolumeLight(Scene g, Camera cam, F o, F n, F v, Mat a, unsigned &s) {
 }
 #endif
 #endif
+#if defined(ALAYA_GRAPH) || defined(D_GRAPH)
+// Material of a graph hit, used for glass. Anything else is opaque.
+FN Mat glassMaterial(Scene g, Hit hit) {
+  Mat a = {{0, 0, 0}, 0, 0, 0};
+  if (hit.index < 0) return a;
+#ifdef ALAYA_DEVICE
+  int slot;
+  if (hit.index == 2147483647) slot = dObject(int(hit.u)).slot;
+  else slot = g.t[hit.index].m - 12;
+  if (slot >= 0) {
+    DMaterial mat = dMaterial(slot);
+    a = {mat.color, mat.rough, mat.metal, mat.ior};
+  }
+#else
+  int slot;
+  if (hit.index == sdfIndex)
+    slot = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
+  else slot = g.t[hit.index].m - 12;
+  if (slot >= 0) {
+    GraphMat mat = palette[slot];
+    a = {mat.color, mat.rough, mat.metal, mat.ior};
+  }
+#endif
+  return a;
+}
+
+// The normal from the winding or field, not turned toward the ray. It tells
+// whether a ray is entering or leaving a solid.
+FN F outwardNormal(Scene g, Hit hit, F p) {
+#ifdef ALAYA_DEVICE
+  if (hit.index == 2147483647) return dNormal(g, int(hit.u), p);
+#else
+  if (hit.index == sdfIndex)
+    return hit.v ? blobFields[int(hit.u)].normal(p) : fieldNormal(p, int(hit.u));
+#endif
+  return norm(cp(g.t[hit.index].e, g.t[hit.index].f));
+}
+
+// Light reaching o along l. Glass tints shadow rays but does not bend them.
+FN F shadowThrough(Scene g, F o, F l, float end) {
+  Hit h = intersectScene(g, o, l, end, true);
+  if (h.index < 0) return {1, 1, 1};
+  if (glassMaterial(g, h).ior <= 0) return {0, 0, 0};
+  F through = {1, 1, 1};
+  float start = 0;
+  for (int k = 0; k < 16; k++) {
+    h = intersectScene(g, o + l * start, l, end - start, false);
+    if (h.index < 0) return through;
+    Mat glass = glassMaterial(g, h);
+    if (glass.ior <= 0) break;
+    start += h.dist;
+    if (dp(outwardNormal(g, h, o + l * start), l) < 0) through = through * glass.base;
+    start += .0002f;
+  }
+  return {0, 0, 0};
+}
+#endif
+#ifdef ALAYA_LISP
+#include "dr_surface.hpp"
+#endif
 FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   F o = cam.eye, energy = {1, 1, 1}, result = {0, 0, 0};
   F sunDir = norm(F{sin(cam.azimuth), cos(cam.azimuth), .78f});
+  int glassHits = 0;   // the first 16 glass interfaces do not use up bounces
   for (int bounce = 0; bounce <= cam.depth; bounce++) {
     float ground = d.z < -.0001f && o.z > 0 ? -o.z / d.z : 1e8f;
 #ifdef ALAYA_CLOUDS
@@ -337,7 +399,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
 #ifdef ALAYA_DEVICE
     if(m>=11){
       DMaterial mat=dMaterial(m==11?dObject(int(hit.u)).slot:m-12);
-      a={mat.color,mat.rough,mat.metal};
+      a={mat.color,mat.rough,mat.metal,mat.ior};
     }
 #elif defined(ALAYA_SDF)
 #ifdef ALAYA_GRAPH
@@ -345,7 +407,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       int slot=m-12;
       if(m==11) slot=hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
       GraphMat mat=palette[slot];
-      a={mat.color,mat.rough,mat.metal};
+      a={mat.color,mat.rough,mat.metal,mat.ior};
 #ifdef ALAYA_DR
       auto binding=dr::bindings[slot];
       if(binding.kind!=dr::plain) {
@@ -360,6 +422,69 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
 #else
     if(m==11) a={fieldColor,.36f,0.f};
 #endif
+#endif
+#if defined(ALAYA_GRAPH) || defined(D_GRAPH)
+    if (a.ior > 0) {
+      // Smooth dielectric: reflect or refract, chosen by the Fresnel weight.
+      const bool entering = dp(outwardNormal(g, hit, p), d) < 0;
+      const float eta = entering ? 1.f / a.ior : a.ior;
+      const float cosI = sat(-dp(d, n));
+      const float k = 1 - eta * eta * (1 - cosI * cosI);
+      float fresnel = 1;   // total internal reflection
+      if (k > 0) {
+        float f0 = (a.ior - 1) / (a.ior + 1);
+        f0 *= f0;
+        const float x = 1 - (eta > 1 ? sqrt(k) : cosI);
+        fresnel = f0 + (1 - f0) * (x * x * x * x * x);
+      }
+      if (rand01(s) < fresnel) {
+        o = p + n * .00045f;
+        d = d - n * (2 * dp(d, n));
+      } else {
+        o = p - n * .00045f;
+        d = norm(d * eta + n * (eta * cosI - sqrt(k)));
+        if (entering) energy = energy * a.base;
+      }
+      if (glassHits < 16) {
+        glassHits++;
+        bounce--;
+      }
+      continue;
+    }
+#endif
+#ifdef ALAYA_LISP
+    int slot = -1;
+#ifdef ALAYA_DEVICE
+    if (m >= 11) slot = m == 11 ? dObject(int(hit.u)).slot : m - 12;
+#else
+    if (m >= 12) slot = m - 12;
+    else if (m == 11 && hit.index == sdfIndex)
+      slot = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
+#endif
+    if (slot >= 0 && drl::shaderFor(slot) >= 0) {
+      const drl::Shade sh = drl::shade(g, cam.eye, slot, p, n, d, a.base, hit.u, hit.v);
+      result = result + energy * sh.direct;
+      const float wd = sh.diffuse.x + sh.diffuse.y + sh.diffuse.z;
+      const float wr = sh.reflect.x + sh.reflect.y + sh.reflect.z;
+      if (wd + wr <= 0) break;
+      const float pd = wd / (wd + wr);
+      o = p + n * .00045f;
+      if (rand01(s) < pd) {
+        const float u1 = rand01(s), u2 = rand01(s) * 6.2831853f;
+        d = sampleAxis(n, sqrt(u1), u2);
+        energy = energy * sh.diffuse * (1 / pd);
+      } else {
+        d = sh.mirror;
+        energy = energy * sh.reflect * (1 / (1 - pd));
+      }
+      if (dp(n, d) <= 0) break;
+      if (bounce == cam.depth) {
+        if (d.z > 0 && intersectScene(g, o, d, 150, true).index < 0)
+          result = result + energy * skyLight(d);
+        break;
+      }
+      continue;
+    }
 #endif
     F v = d * (-1.f);
     o = p + n * .00045f;
@@ -376,12 +501,14 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       float r2=fmax(dp(delta,delta),1e-8f);
       F l=norm(delta);
       float end=light.point ? sqrt(r2) : 1e8f;
-      if(dp(n,l)>0 && intersectScene(g,o,l,end,true).index<0) {
+      F through={0,0,0};
+      if(dp(n,l)>0) through=shadowThrough(g,o,l,end);
+      if(through.x>0 || through.y>0 || through.z>0) {
         F weight=evaluateBSDF(a,n,v,l,prob).weight;
 #ifdef ALAYA_DR
         if(glazed) weight=a.base*(dp(n,l)*.31830989f);
 #endif
-        result=result+energy*weight*light.power*(light.point ? 1.f/r2 : 1.f);
+        result=result+energy*weight*light.power*(light.point ? 1.f/r2 : 1.f)*through;
       }
     }
 #else

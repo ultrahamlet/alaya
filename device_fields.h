@@ -2,7 +2,7 @@
 // values come from numeric accessors, with no host pointers or recursion.
 struct DObject { F offset,x,y,z; float scale, radius; int slot,first,count; float iso; };
 struct DLight { F v,power; int point; };
-struct DMaterial { F color; float rough,metal; };
+struct DMaterial { F color; float rough,metal,ior; };
 FN float length3(F p){ return sqrt(dp(p,p)); }
 FN float sdBox(F p,F b){
   F q{fabs(p.x)-b.x,fabs(p.y)-b.y,fabs(p.z)-b.z};

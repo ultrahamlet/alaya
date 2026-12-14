@@ -1,5 +1,5 @@
 """Alaya v0.2 scene graph, with local XYZ rotations and uniform scales."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import json, math, os
 from scene_ir import shape, Shape, Render
@@ -112,6 +112,8 @@ class Graph:
     lights: dict
     nodes: dict
     version: str="0.2"
+    ior: dict=field(default_factory=dict)  # glass materials only
+    shaders: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
 
     def flatten(self):
         def visit(name,parent,active):
@@ -154,7 +156,7 @@ class Graph:
 
 
 def read_graph(root,path):
-    mats,lights,nodes={},{},{}
+    mats,lights,nodes,ior,shaders={},{},{},{},{}
     cam=cfg=None
     for kind,*parts in root[2:]:
         if kind=='camera' and cam is None:
@@ -176,11 +178,20 @@ def read_graph(root,path):
         if not isinstance(name,str) or not name or name in mats or name in lights or name in nodes:
             raise ValueError('invalid or duplicate name')
         if kind=='material':
-            p=prop(items,'color roughness metallic')
+            p=prop(items,'color roughness metallic','ior shader')
             c,r,m=xyz(p['color']),scalar(p['roughness']),scalar(p['metallic'])
             if min(c)<0 or not 0.02<=r<=1 or not 0<=m<=1:
                 raise ValueError('invalid material')
             mats[name]=c,r,m
+            if 'shader' in p:
+                if 'ior' in p: raise ValueError('a material takes ior or shader, not both')
+                from dr_lisp import source_file
+                source,*params=p['shader']
+                shaders[name]=(source_file(source,path.parent),
+                               [(k,[float(x) for x in v]) for k,*v in params])
+            if 'ior' in p:
+                ior[name]=scalar(p['ior'])
+                if not 0.2<=ior[name]<=4: raise ValueError('ior must be in [0.2, 4]')
         elif kind=='light':
             p=prop(items,'color intensity','position direction')
             key,=set(p)&{'position','direction'}
@@ -217,7 +228,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1])
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -234,7 +245,12 @@ def write_graph(g,path):
     lines=[f'(scene (version {g.version})',f'  (camera (from {v(eye)}) (at {v(at)}) (up {v(up)}) (fov {f}))',
            f'  (render (height {r.height}) (spp {r.spp}) (depth {r.depth}))']
     for name,(c,b,m) in g.materials.items():
-        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}))')
+        glass=f' (ior {g.ior[name]})' if name in g.ior else ''
+        if name in g.shaders:
+            source,params=g.shaders[name]
+            values=''.join(f' ({k} {v(x)})' for k,x in params)
+            glass=f' (shader {quote(os.path.relpath(source,path.parent))}{values})'
+        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass})')
     for name,(k,a,c,i) in g.lights.items():
         lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')
     for name,(kind,(pos,deg,s,mat,data)) in g.nodes.items():
@@ -262,7 +278,8 @@ def compile_graph(g,generate,vec,num):
     meshes,fields,assets=[],[],{}
     def table(typ,name,rows):
         lines.append(f'const vector<{typ}> {name}={{'+',\n'.join(rows)+'};')
-    table('GraphMat','palette',['{'+vec(c)+','+num(r)+','+num(m)+'}' for c,r,m in g.materials.values()])
+    table('GraphMat','palette',['{'+vec(c)+','+num(r)+','+num(m)+','+num(g.ior.get(k,0))+'}'
+                                for k,(c,r,m) in g.materials.items()])
     table('Emitter','emitters',['{'+vec(a)+','+vec([x*i for x in c])+','+str(int(k=='position'))+'}'
                               for k,a,c,i in g.lights.values()])
     eye,at,up,fov=g.camera

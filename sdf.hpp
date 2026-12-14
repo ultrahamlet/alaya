@@ -23,7 +23,7 @@ struct Placement {
     return (x*d.x+y*d.y+z*d.z)*(1.f/scale);
   }
 };
-struct GraphMat {F color; float rough,metal;};
+struct GraphMat {F color; float rough,metal,ior;};
 struct Emitter {F v,power; int point;};
 struct Implicit {
   Placement tr;

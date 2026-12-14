@@ -20,8 +20,8 @@ def device_code(scene, generate, vec, num):
     dispatch=[]
     if graph:
         lines.append('#define D_GRAPH 1')
-        for c,r,m in scene.materials.values():
-            materials.append([vec(c),num(r),num(m)])
+        for k,(c,r,m) in scene.materials.items():
+            materials.append([vec(c),num(r),num(m),num(scene.ior.get(k,0))])
         for k,v,c,intensity in scene.lights.values():
             lights.append([vec(v),vec([x*intensity for x in c]),str(int(k=='position'))])
         entries=list(scene.flatten())
@@ -90,6 +90,14 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
         raise ValueError('unknown backend '+requested)
     chosen=('metal' if sys.platform=='darwin' else 'cuda') if requested=='auto' else requested
     base=['c++','-std=c++17','-O3','-pthread','-I'+str(folder)]
+    lisp=[]
+    if getattr(scene,'shaders',None):
+        if chosen not in ('cpu','cuda'):
+            raise ValueError('.lisp shaders need the cpu or cuda backend')
+        import dr_lisp
+        (folder/'drshaders.inc').write_text(dr_lisp.header(scene))
+        lisp=['-DALAYA_LISP']
+        base+=lisp
     exe=folder/'render'
     def run(cmd):
         subprocess.run(cmd,check=True)
@@ -104,7 +112,7 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
                 run(base+['-DALAYA_ACCEL','-fobjc-arc','metal.mm',obj,'-framework','Metal',
                           '-framework','Foundation','-o',exe])
             elif chosen=='cuda':
-                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL','-arch=native',
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
                 run(base+['device_reference.cpp',obj,'-o',exe])
