@@ -188,6 +188,13 @@ int main(int argc, char **argv) try {
     throw runtime_error("need OBJ and output PPM");
   auto arg = [&](int i, double def) { return argc > i ? stod(argv[i]) : def; };
   int H = arg(3, 800), W = 3 * H / 4, spp = arg(4, 16), depth = arg(9, 2);
+#ifdef ALAYA_CLOUDS
+  W = (H * 16 / 9) & ~1;
+#endif
+#ifdef ALAYA_DR
+  W = H*4/3;
+  dr::setup(getenv("DR_CORE"));
+#endif
   if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
     throw runtime_error("settings");
 #ifdef ALAYA_GRAPH
@@ -277,6 +284,10 @@ int main(int argc, char **argv) try {
 #endif
   vector<F> rgb(W * H);
   auto start = chrono::steady_clock::now();
+#ifdef ALAYA_CLOUDS
+  cloud::bake();
+  cerr << "Cloud density and sunlight cache baked\n";
+#endif
 #ifdef GPU
   // Empty BVH leaf for scenes made entirely of implicit surfaces.
   if(b.empty()){

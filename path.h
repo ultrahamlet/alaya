@@ -207,11 +207,17 @@ FN F skyLight(F d) {
   float f = sat(d.z * 1.5f);
   return F{.92f, .89f, .8f} * (1 - f) + F{.29f, .54f, .97f} * f;
 }
+#ifdef ALAYA_DR
+#include "dr_bridge.hpp"
+#endif
 FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   F o = cam.eye, energy = {1, 1, 1}, result = {0, 0, 0};
   F sunDir = norm(F{sin(cam.azimuth), cos(cam.azimuth), .78f});
   for (int bounce = 0; bounce <= cam.depth; bounce++) {
     float ground = d.z < -.0001f && o.z > 0 ? -o.z / d.z : 1e8f;
+#ifdef ALAYA_CLOUDS
+    ground=1.e8f;
+#endif
     Hit hit = intersectScene(g, o, d, ground, false);
     if (bounce == 0 && hit.index < 0) {
       float y = sat(.55f + dp(d, cam.up) * 2.6f);
@@ -258,6 +264,9 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
         n = n * (-1.f);
       m = t.m;
     }
+#ifdef ALAYA_DR
+    bool glazed=false;
+#endif
     Mat a = surface(m, p, n, cam.textureStrength);
 #ifdef ALAYA_DEVICE
     if(m>=11){
@@ -271,6 +280,16 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       if(m==11) slot=hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
       GraphMat mat=palette[slot];
       a={mat.color,mat.rough,mat.metal};
+#ifdef ALAYA_DR
+      auto binding=dr::bindings[slot];
+      if(binding.kind!=dr::plain) {
+        F value=dr::evaluate(binding,g,p,n,d,a.base);
+        if(binding.kind==dr::ceramic) {
+          result=result+value;
+          glazed=true;
+        } else a.base=value;
+      }
+#endif
     }
 #else
     if(m==11) a={fieldColor,.36f,0.f};
@@ -291,9 +310,13 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       float r2=fmax(dp(delta,delta),1e-8f);
       F l=norm(delta);
       float end=light.point ? sqrt(r2) : 1e8f;
-      if(dp(n,l)>0 && intersectScene(g,o,l,end,true).index<0)
-        result=result+energy*evaluateBSDF(a,n,v,l,prob).weight*
-               light.power*(light.point ? 1.f/r2 : 1.f);
+      if(dp(n,l)>0 && intersectScene(g,o,l,end,true).index<0) {
+        F weight=evaluateBSDF(a,n,v,l,prob).weight;
+#ifdef ALAYA_DR
+        if(glazed) weight=a.base*(dp(n,l)*.31830989f);
+#endif
+        result=result+energy*weight*light.power*(light.point ? 1.f/r2 : 1.f);
+      }
     }
 #else
     F l = sampleAxis(sunDir, 1 - .00024f * u, phi);
@@ -301,6 +324,12 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       result = result + energy * evaluateBSDF(a, n, v, l, prob).weight *
                             F{5.5f, 4.51f, 3.42f};
     }
+#endif
+#ifdef ALAYA_CLOUDS
+    return result;
+#endif
+#ifdef ALAYA_DR
+    return result;
 #endif
     u = rand01(s);
     phi = rand01(s) * 6.2831853f;
@@ -324,16 +353,37 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   }
   return result;
 }
+#ifdef ALAYA_CLOUDS
+#include "cloud_volume.hpp"
+#endif
 FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
   F sum = {0, 0, 0};
   for (int k = begin; k < end; k++) {
     unsigned s =
         (unsigned(j + 1) * 2654435761u) ^ (unsigned(k + 1) * 2246822519u);
     s |= 1u;
-    float u = ((j % c.w) + rand01(s) - .5f * c.w) / c.h;
-    float v = .5f - ((j / c.w) + rand01(s)) / c.h;
+#ifdef ALAYA_DR
+    const int grid=int(sqrt(float(c.spp))+.5f);
+    const float sx=(k%grid+.5f)/grid, sy=(k/grid+.5f)/grid;
+#else
+    const float sx=rand01(s), sy=rand01(s);
+#endif
+    float u = ((j % c.w) + sx - .5f * c.w) / c.h;
+    float v = .5f - ((j / c.w) + sy) / c.h;
     F d = norm(c.right * u + c.up * v - c.front * 2.2f);
+#ifdef ALAYA_CLOUDS
+    const Hit hit=intersectScene(g,c.eye,d,1.e8f,false);
+    F base=cloud::sky(d);
+    if (hit.index>=0) {
+      const F surface=pathSample(g,c,d,s);
+      const float haze=1-exp(-.010f*hit.dist);
+      const F fill=skyLight(F{0,0,.8f})*.043f;
+      base=cloud::blend(surface+fill,cloud::sky(d)*.40f,haze*.88f);
+    }
+    sum=sum+cloud::composite(base,c.eye,d,hit.dist);
+#else
     sum = sum + pathSample(g, c, d, s);
+#endif
   }
   return sum;
 }
