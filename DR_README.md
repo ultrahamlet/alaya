@@ -1,6 +1,8 @@
 # Alaya DR 8A / 8B — macOS arm64
 
-このMacの ~/Projects/dr_sbcl/lib/shader.core と ~/Projects/sqm/dist を使います。
+コアは環境変数 `DR_CORE`、`~/Projects/dr_sbcl/lib/shader-cloud.core`、
+`~/Projects/dr_sbcl/lib/shader.core` の順で選択します。
+SQMのビルド用ファイルは既定で `~/Projects/sqm/dist` を使います。
 パス指定は DR_CORE と SQM_DIST。SQMの dr_shader.h、dr_shader_abi.h、
 dr_shader_tls.c、shade_dr.cpp のPerlin実装がビルド時に必要です。
 同一世代の信頼できるローカルのコアとヘッダーを組み合わせてください。

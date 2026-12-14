@@ -1,0 +1,190 @@
+{
+  "sun": [
+    0.22,
+    1,
+    0.4
+  ],
+  "volumes": [
+    {
+      "name": "fire",
+      "bounds": {
+        "min": [
+          3.074,
+          4.142,
+          1.5912
+        ],
+        "max": [
+          6.626,
+          7.3684,
+          4.714
+        ]
+      },
+      "lobes": [
+        {
+          "center": [
+            4.85,
+            5.7256,
+            3.1452
+          ],
+          "radius": [
+            1.7464,
+            1.5392,
+            1.5392
+          ]
+        }
+      ],
+      "dr_volume": {
+        "shader": "volumetricfire",
+        "tint": [
+          0.22,
+          0.13,
+          0.07
+        ],
+        "params": {
+          "origin": [
+            4.85,
+            5.7256,
+            1.7836
+          ],
+          "height": 2.738,
+          "density": 3.243243243243243,
+          "intensity": 1.36,
+          "base-radius": 1.332,
+          "noise-scale": 2.2972972972972974,
+          "phase": [
+            0,
+            0,
+            0
+          ],
+          "animation": 1
+        }
+      },
+      "motion": {
+        "phase": [
+          0.88,
+          0.31,
+          2.1
+        ]
+      },
+      "direct_light": {
+        "strength": 2.2,
+        "radius": 0.3
+      }
+    },
+    {
+      "name": "rising-smoke",
+      "bounds": {
+        "min": [
+          2.62,
+          1.56,
+          1.2
+        ],
+        "max": [
+          9.95,
+          5.52,
+          7.49
+        ]
+      },
+      "lobes": [
+        {
+          "center": [
+            4.34,
+            3.5,
+            2.73
+          ],
+          "radius": [
+            1.57,
+            1.45,
+            1.5
+          ]
+        },
+        {
+          "center": [
+            6.24,
+            3.25,
+            4.54
+          ],
+          "radius": [
+            3.57,
+            1.65,
+            2.89
+          ]
+        }
+      ],
+      "dr_volume": {
+        "shader": "volumetricsmokepuffs",
+        "tint": [
+          0.64,
+          0.64,
+          0.68
+        ],
+        "params": {
+          "origin": [
+            4.37,
+            3.63,
+            2.0
+          ],
+          "wind": [
+            0.46,
+            -0.19,
+            0
+          ],
+          "clock": [
+            0,
+            0,
+            0
+          ],
+          "density": 5.1,
+          "rise": 2.42,
+          "interval": 0.36,
+          "lifetime": 2.08,
+          "base-radius": 0.22,
+          "spread": 0.63,
+          "baffle-min": [
+            3.17,
+            2.71,
+            4.15
+          ],
+          "baffle-max": [
+            5.34,
+            4.11,
+            4.48
+          ],
+          "baffle-side": 1,
+          "baffle-slide": 3.36,
+          "baffle-enabled": 1
+        }
+      },
+      "motion": {
+        "clock": [
+          1,
+          0,
+          0
+        ]
+      },
+      "scatter_emission": true
+    }
+  ],
+  "volume_bounce_samples": 4,
+  "heat_haze": {
+    "bounds": {
+      "min": [
+        3.35,
+        4.24,
+        2.15
+      ],
+      "max": [
+        6.45,
+        5.95,
+        4.55
+      ]
+    },
+    "strength": 0.031,
+    "noise_scale": 2.5,
+    "velocity": [
+      0.46,
+      -0.19,
+      2.42
+    ]
+  }
+}

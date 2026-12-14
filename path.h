@@ -210,6 +210,72 @@ FN F skyLight(F d) {
 #ifdef ALAYA_DR
 #include "dr_bridge.hpp"
 #endif
+#ifdef ALAYA_CLOUDS
+#include "cloud_volume.hpp"
+#endif
+#ifdef ALAYA_VOLUME_DIRECT_LIGHT
+FN void addVolumeDirect(Scene g, F o, F n, F v, Mat a, float prob, F energy, F &result) {
+  for (const auto &light : cloud::emissionLights) {
+    const F delta = light.position-o;
+    const float r2 = dp(delta,delta);
+    if (r2 <= 1.e-8f || dp(n,delta) <= 0) continue;
+    const float distance = sqrt(r2);
+    const F l = delta*(1.f/distance);
+    if (intersectScene(g,o,l,distance,true).index<0) {
+      const F weight = evaluateBSDF(a,n,v,l,prob).weight;
+      result=result+energy*weight*light.power*(1.f/(r2+light.radiusSquared));
+    }
+  }
+}
+
+#ifdef ALAYA_VOLUME_BOUNCE
+// The secondary hit uses the same graph palette and normal conventions as the primary hit.
+FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, F &n) {
+  int material;
+  if (hit.index == sdfIndex) {
+    n = hit.v ? blobFields[int(hit.u)].normal(p) : fieldNormal(p,int(hit.u));
+    material = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
+  } else {
+    const Primitive t = g.t[hit.index];
+    n = cam.smooth ? norm(t.na+(t.nb-t.na)*hit.u+(t.nc-t.na)*hit.v) : norm(cp(t.e,t.f));
+    material = t.m-12;
+  }
+  if (dp(n,d)>0) n=n*(-1.f);
+  if (material<0) return surface(hit.index==sdfIndex ? 11 : g.t[hit.index].m,p,n,cam.textureStrength);
+  const GraphMat mat = palette[material];
+  return {mat.color,mat.rough,mat.metal};
+}
+
+FN F bounceVolumeLight(Scene g, Camera cam, F o, F n, F v, Mat a, unsigned &s) {
+  F result{};
+  if (cloud::emissionLights.empty() || a.metallic>=1.f) return result;
+  const float rotation = rand01(s);
+  for (int j=0; j<volumeBounceSamples; ++j) {
+    // Stratified cosine samples for the diffuse lobe at the receiving surface.
+    const float u = (j+rand01(s))/volumeBounceSamples;
+    const float angle = rotation+j*.61803399f;
+    const F ray = sampleAxis(n,sqrt(u),(angle-floor(angle))*6.2831853f);
+    const Hit hit = intersectScene(g,o,ray,1.e8f,false);
+    if (hit.index<0) continue;
+    const F p = o+ray*hit.dist;
+    F secondaryNormal{};
+    const Mat secondary = volumeBounceMaterial(g,cam,hit,p,ray,secondaryNormal);
+    F reflected{};
+    addVolumeDirect(g,p+secondaryNormal*.00045f,secondaryNormal,ray*(-1.f),
+                    secondary,.13f+.72f*secondary.metallic,F{1,1,1},reflected);
+
+    // Lambert factor and cosine PDF cancel. Keep the BSDF's Fresnel diffuse weight.
+    const float x = sat(1-dp(norm(v+ray),v));
+    const float schlick = x*x*x*x*x;
+    const F one{1,1,1};
+    const F f0 = one*(.04f*(1-a.metallic))+a.base*a.metallic;
+    const F diffuse = (one-f0)*(1-schlick)*a.base*(1-a.metallic);
+    result = result+reflected*diffuse;
+  }
+  return result*(1.f/volumeBounceSamples);
+}
+#endif
+#endif
 FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   F o = cam.eye, energy = {1, 1, 1}, result = {0, 0, 0};
   F sunDir = norm(F{sin(cam.azimuth), cos(cam.azimuth), .78f});
@@ -325,6 +391,12 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
                             F{5.5f, 4.51f, 3.42f};
     }
 #endif
+#ifdef ALAYA_VOLUME_DIRECT_LIGHT
+    addVolumeDirect(g,o,n,v,a,prob,energy,result);
+#ifdef ALAYA_VOLUME_BOUNCE
+    result=result+energy*bounceVolumeLight(g,cam,o,n,v,a,s);
+#endif
+#endif
 #ifdef ALAYA_CLOUDS
     return result;
 #endif
@@ -354,8 +426,16 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   return result;
 }
 #ifdef ALAYA_CLOUDS
-#include "cloud_volume.hpp"
+FN F volumeBackground(Scene g, Camera c, F d, const Hit &hit, float distanceBefore, unsigned &s) {
+  const F sky = cloud::sky(d);
+  if (hit.index<0) return sky;
+  const F surface = pathSample(g,c,d,s);
+  const float haze = 1-exp(-.010f*(hit.dist+distanceBefore));
+  const F fill = skyLight(F{0,0,.8f})*.043f;
+  return cloud::blend(surface+fill,sky*.40f,haze*.88f);
+}
 #endif
+
 FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
   F sum = {0, 0, 0};
   for (int k = begin; k < end; k++) {
@@ -373,13 +453,20 @@ FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
     F d = norm(c.right * u + c.up * v - c.front * 2.2f);
 #ifdef ALAYA_CLOUDS
     const Hit hit=intersectScene(g,c.eye,d,1.e8f,false);
-    F base=cloud::sky(d);
-    if (hit.index>=0) {
-      const F surface=pathSample(g,c,d,s);
-      const float haze=1-exp(-.010f*hit.dist);
-      const F fill=skyLight(F{0,0,.8f})*.043f;
-      base=cloud::blend(surface+fill,cloud::sky(d)*.40f,haze*.88f);
+#ifdef ALAYA_HEAT_HAZE
+    float split = 0;
+    F refracted{};
+    if (cloud::heatRay(c.eye,d,hit.dist,split,refracted)) {
+      Camera backCamera = c;
+      backCamera.eye = c.eye+d*split;
+      const Hit backHit = intersectScene(g,backCamera.eye,refracted,1.e8f,false);
+      const F back = volumeBackground(g,backCamera,refracted,backHit,split,s);
+      const F behindHeat = cloud::composite(back,backCamera.eye,refracted,backHit.dist);
+      sum = sum+cloud::composite(behindHeat,c.eye,d,split);
+      continue;
     }
+#endif
+    const F base = volumeBackground(g,c,d,hit,0,s);
     sum=sum+cloud::composite(base,c.eye,d,hit.dist);
 #else
     sum = sum + pathSample(g, c, d, s);

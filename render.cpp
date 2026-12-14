@@ -285,7 +285,7 @@ int main(int argc, char **argv) try {
   vector<F> rgb(W * H);
   auto start = chrono::steady_clock::now();
 #ifdef ALAYA_CLOUDS
-  cloud::bake();
+  cloud::bake(Scene{t.data(),b.empty()?nullptr:b.data()});
   cerr << "Cloud density and sunlight cache baked\n";
 #endif
 #ifdef GPU

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from dr_core import resolve_core
 from graph import compile_graph, Graph
 from run import png
 from scene_ir import read_scene
@@ -53,7 +54,7 @@ def main():
     field, meshes = compile_graph(scene, generate, vec, num)
     projects = Path.home() / "Projects"
     sqm = Path(os.getenv("SQM_DIST", projects / "sqm/dist")).resolve()
-    core = Path(os.getenv("DR_CORE", projects / "dr_sbcl/lib/shader.core")).resolve(strict=True)
+    core = resolve_core(os.getenv("DR_CORE"))
     # Reuse the same Perlin tables and functions as the local SQM host.
     source = (sqm / "shade_dr.cpp").read_text()
     start = source.index("static const unsigned char perm256[256]")
