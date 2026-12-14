@@ -112,14 +112,14 @@ inline float volumeOpticalDepth(F p, F direction, float distance, float stepLimi
     const float step = (far-near)/count;
     for (int k=0; k<count && optical<14; ++k) {
       const F q = p+direction*(near+(k+.5f)*step);
-      optical += sampleGrid(volume.density,q,config.lower,volume.inverseSize)*step;
+      optical += sampleGrid(volume.density.data(),q,config.lower,volume.inverseSize)*step;
     }
   }
   return optical;
 }
 
 inline float extinctionAlongSun(F p) {
-  return volumeOpticalDepth(p,lightDirection,std::numeric_limits<float>::infinity(),.75f);
+  return volumeOpticalDepth(p,lightDirection(),std::numeric_limits<float>::infinity(),.75f);
 }
 
 #ifdef ALAYA_VOLUME_SCATTER_EMISSION
@@ -234,7 +234,7 @@ inline F composite(F background, F origin, F ray, float hitDistance) {
 #endif
   if (!endpointCount) return background;
   std::sort(endpoints.begin(),endpoints.begin()+endpointCount);
-  const float forward = .85f+1.30f*pow(fmax(0,dp(ray,lightDirection)),12.f);
+  const float forward = .85f+1.30f*pow(fmax(0,dp(ray,lightDirection())),12.f);
   float transmission = 1;
   F light{};
   for (size_t i=1; i<endpointCount && transmission>.003f; ++i) {
@@ -266,17 +266,17 @@ inline F composite(F background, F origin, F ray, float hitDistance) {
         const size_t layer = active[j];
         const auto &config = volumeConfigs[layer];
         const auto &volume = volumes[layer];
-        const float rho = sampleGrid(volume.density,p,config.lower,volume.inverseSize);
+        const float rho = sampleGrid(volume.density.data(),p,config.lower,volume.inverseSize);
         if (rho < .0002f) continue;
-        const float optical = sampleGrid(volume.sunlight,p,config.lower,volume.inverseSize);
+        const float optical = sampleGrid(volume.sunlight.data(),p,config.lower,volume.inverseSize);
         const float height = ramp(config.lower.z,config.upper.z,p.z);
         const float direct = .94f*forward*exp(-optical*extinction);
         F source = (skyColor*(.34f+.25f*height)+sunColor*(.34f*exp(-optical*.21f)+direct))*config.tint;
         if (!volume.emission.empty())
-          source = source+sampleGrid(volume.emission,p,config.lower,volume.inverseSize);
+          source = source+sampleGrid(volume.emission.data(),p,config.lower,volume.inverseSize);
 #ifdef ALAYA_VOLUME_SCATTER_EMISSION
         if (!volume.scatteredEmission.empty())
-          source = source+sampleGrid(volume.scatteredEmission,p,config.lower,volume.inverseSize);
+          source = source+sampleGrid(volume.scatteredEmission.data(),p,config.lower,volume.inverseSize);
 #endif
         totalDensity += rho;
         weightedSource = weightedSource+source*rho;
@@ -286,7 +286,7 @@ inline F composite(F background, F origin, F ray, float hitDistance) {
         const float rhoHaze = hazeAt(p)/extinction;
         if (rhoHaze>0) {
           const float optical = hazeCloudShadows
-            ? sampleGrid(hazeOpticalDepth,p,hazeMin,hazeInverseSize) : 0.f;
+            ? sampleGrid(hazeOpticalDepth.data(),p,hazeMin,hazeInverseSize()) : 0.f;
           weightedSource = weightedSource+hazeSource(phase,exp(-optical*extinction))*rhoHaze;
           totalDensity += rhoHaze;
         }

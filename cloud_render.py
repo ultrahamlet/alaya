@@ -5,6 +5,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -363,7 +364,7 @@ def main():
             tls = folder / "tls.o"
             subprocess.run(["cc","-std=c11","-O2","-c",sqm/"dr_shader_tls.c","-o",tls],
                            check=True)
-            extra = ["-DALAYA_DR_VOLUME", "-Wl,-export_dynamic", "-I"+str(sqm),
+            extra = ["-DALAYA_DR_VOLUME", "-Wl,-export_dynamic" if sys.platform == "darwin" else "-rdynamic", "-I"+str(sqm),
                      sqm/"noise.cpp", tls]
         (folder/"field.inc").write_text(field)
         (folder/"cloud_scene.inc").write_text(volume)
