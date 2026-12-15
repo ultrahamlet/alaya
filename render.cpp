@@ -184,6 +184,9 @@ void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
 #ifdef ALAYA_CLOUDS
             ,const vector<float>&,const vector<float>&
 #endif
+#ifdef ALAYA_METAL_CLOUD
+            ,F
+#endif
             );
 static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
 #endif
@@ -292,7 +295,9 @@ int main(int argc, char **argv) try {
   auto start = chrono::steady_clock::now();
 #ifdef ALAYA_CLOUDS
   cloud::bake(Scene{t.data(),b.empty()?nullptr:b.data()});
+  auto baked = chrono::steady_clock::now();
   cerr << "Cloud density and sunlight cache baked\n";
+  cerr << chrono::duration<double>(baked - start).count() << " seconds volume bake\n";
 #endif
 #ifdef GPU
   // Empty BVH leaf for scenes made entirely of implicit surfaces.
@@ -325,6 +330,9 @@ int main(int argc, char **argv) try {
 #ifdef ALAYA_CLOUDS
          ,cloud::density,cloud::sunlight
 #endif
+#ifdef ALAYA_METAL_CLOUD
+         ,cloud::bakedTint()
+#endif
          );
 #else
   atomic<int> row{0};
@@ -342,6 +350,10 @@ int main(int argc, char **argv) try {
     pool.emplace_back(worker);
   for (auto &th : pool)
     th.join();
+#endif
+#ifdef ALAYA_CLOUDS
+  cerr << chrono::duration<double>(chrono::steady_clock::now() - baked).count()
+       << " seconds render after bake\n";
 #endif
   cerr << chrono::duration<double>(chrono::steady_clock::now() - start).count()
        << " seconds shading\n";

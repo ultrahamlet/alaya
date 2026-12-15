@@ -5,35 +5,76 @@
 #include <vector>
 using namespace std;
 #include "path.h"
+static NSString *metalSource() {
+  NSError *err = nil;
+  NSString *src = [NSString stringWithContentsOfFile:@"path.h"
+                                            encoding:NSUTF8StringEncoding
+                                               error:&err];
+  if (!src)
+    throw runtime_error("path.h missing");
+#ifdef ALAYA_ACCEL
+  NSString *fields = [NSString stringWithContentsOfFile:NSProcessInfo.processInfo.environment[@"ALAYA_METAL_SCENE"]
+                   encoding:NSUTF8StringEncoding error:&err];
+  if(!fields) throw runtime_error("missing Metal scene");
+  src = [@"#define ALAYA_DEVICE 1\n" stringByAppendingString:
+      [src stringByReplacingOccurrencesOfString:@"#include \"device.inc\"" withString:fields]];
+  NSString *drPath = NSProcessInfo.processInfo.environment[@"ALAYA_METAL_DR"];
+  if (drPath) {
+    NSString *runtime = [NSString stringWithContentsOfFile:@"dr_surface.hpp"
+                       encoding:NSUTF8StringEncoding error:&err];
+    if (!runtime) throw runtime_error("dr_surface.hpp missing for Metal DR");
+    NSString *shaders = [NSString stringWithContentsOfFile:drPath
+                       encoding:NSUTF8StringEncoding error:&err];
+    if (!shaders) throw runtime_error("Missing generated Metal DR shaders");
+    runtime = [runtime stringByReplacingOccurrencesOfString:@"#include \"drshaders.inc\""
+                                                 withString:shaders];
+    src = [@"#define ALAYA_LISP 1\n" stringByAppendingString:
+        [src stringByReplacingOccurrencesOfString:@"#include \"dr_surface.hpp\"" withString:runtime]];
+  }
+#endif
+#ifdef ALAYA_METAL_CLOUD
+  NSString *cloud = [NSString stringWithContentsOfFile:@"cloud_volume.hpp"
+                                              encoding:NSUTF8StringEncoding error:&err];
+  NSString *cloudScene = [NSString stringWithContentsOfFile:NSProcessInfo.processInfo.environment[@"ALAYA_METAL_CLOUD_SCENE"]
+                                                   encoding:NSUTF8StringEncoding error:&err];
+  if (!cloud || !cloudScene) throw runtime_error("Missing Metal cloud source");
+  cloud = [cloud stringByReplacingOccurrencesOfString:@"#include \"cloud_device.inc\"" withString:cloudScene];
+  src = [@"#define ALAYA_CLOUDS 1\n#define ALAYA_CLOUD_GRID_DEVICE 1\n" stringByAppendingString:
+      [src stringByReplacingOccurrencesOfString:@"#include \"cloud_volume.hpp\"" withString:cloud]];
+#endif
+  return [src stringByAppendingString:
+                 @"\nkernel void alaya(device const Primitive* t "
+                 @"[[buffer(0)]],device const Bounds* b "
+                 @"[[buffer(1)]],constant Camera& cam [[buffer(2)]],device "
+                 @"F* rgb [[buffer(3)]],constant int& start "
+                 @"[[buffer(4)]],device const DBall* balls [[buffer(5)]],"
+                 @"device const DCell* cells [[buffer(6)]],device const int* ids [[buffer(7)]],"
+#ifdef ALAYA_METAL_CLOUD
+                 @"device const float* density [[buffer(8)]],device const float* sunlight [[buffer(9)]],"
+                 @"constant F& tint [[buffer(10)]],"
+#endif
+                 @"uint j [[thread_position_in_grid]]){Camera "
+                 @"c=cam;if(j>=uint(c.w*c.h))return;Scene g={t,b,balls,cells,ids"
+#ifdef ALAYA_METAL_CLOUD
+                 @",density,sunlight,tint"
+#endif
+                 @"};F "
+                 @"val=renderPixel(g,c,int(j),start,min(start+4,c.spp));if("
+                 @"start>0)val=val+rgb[j];rgb[j]=val;}"];
+}
+
 void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
-            vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids) {
+            vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids
+#ifdef ALAYA_METAL_CLOUD
+            ,const vector<float>& density,const vector<float>& sunlight,F tint
+#endif
+            ) {
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev)
       throw runtime_error("Metal device unavailable");
     NSError *err = nil;
-    NSString *src = [NSString stringWithContentsOfFile:@"path.h"
-                                              encoding:NSUTF8StringEncoding
-                                                 error:&err];
-    if (!src)
-      throw runtime_error("path.h missing");
-#ifdef ALAYA_ACCEL
-    NSString *fields = [NSString stringWithContentsOfFile:NSProcessInfo.processInfo.environment[@"ALAYA_METAL_SCENE"]
-                     encoding:NSUTF8StringEncoding error:&err];
-    if(!fields) throw runtime_error("missing Metal scene");
-    src = [@"#define ALAYA_DEVICE 1\n" stringByAppendingString:
-        [src stringByReplacingOccurrencesOfString:@"#include \"device.inc\"" withString:fields]];
-#endif
-    src = [src stringByAppendingString:
-                   @"\nkernel void alaya(device const Primitive* t "
-                   @"[[buffer(0)]],device const Bounds* b "
-                   @"[[buffer(1)]],constant Camera& cam [[buffer(2)]],device "
-                   @"F* rgb [[buffer(3)]],constant int& start "
-                   @"[[buffer(4)]],device const DBall* balls [[buffer(5)]],"
-                   @"device const DCell* cells [[buffer(6)]],device const int* ids [[buffer(7)]],uint j [[thread_position_in_grid]]){Camera "
-                   @"c=cam;if(j>=uint(c.w*c.h))return;Scene g={t,b,balls,cells,ids};F "
-                   @"val=renderPixel(g,c,int(j),start,min(start+4,c.spp));if("
-                   @"start>0)val=val+rgb[j];rgb[j]=val;}"];
+    NSString *src = metalSource();
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
     if (!lib)
       throw runtime_error(err.localizedDescription.UTF8String);
@@ -57,6 +98,13 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     id<MTLBuffer> idBuf=[dev newBufferWithBytes:ids.data() length:ids.size()*sizeof(int) options:MTLResourceStorageModeShared];
     if (!q || !tr || !bo || !pixels || !ballBuf || !cellBuf || !idBuf)
       throw runtime_error("Metal allocation");
+#ifdef ALAYA_METAL_CLOUD
+    id<MTLBuffer> cloudDensity = [dev newBufferWithBytes:density.data()
+        length:density.size()*sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> cloudSunlight = [dev newBufferWithBytes:sunlight.data()
+        length:sunlight.size()*sizeof(float) options:MTLResourceStorageModeShared];
+    if (!cloudDensity || !cloudSunlight) throw runtime_error("Metal cloud buffer allocation");
+#endif
     for (int k = 0; k < c.spp; k += 4)
       @autoreleasepool {
         id<MTLCommandBuffer> cb = [q commandBuffer];
@@ -70,6 +118,11 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
         [enc setBuffer:ballBuf offset:0 atIndex:5];
         [enc setBuffer:cellBuf offset:0 atIndex:6];
         [enc setBuffer:idBuf offset:0 atIndex:7];
+#ifdef ALAYA_METAL_CLOUD
+        [enc setBuffer:cloudDensity offset:0 atIndex:8];
+        [enc setBuffer:cloudSunlight offset:0 atIndex:9];
+        [enc setBytes:&tint length:sizeof(tint) atIndex:10];
+#endif
         auto w = pipe.threadExecutionWidth;
         [enc dispatchThreadgroups:MTLSizeMake((rgb.size() + w - 1) / w, 1, 1)
             threadsPerThreadgroup:MTLSizeMake(w, 1, 1)];

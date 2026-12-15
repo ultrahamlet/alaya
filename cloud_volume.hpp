@@ -1,5 +1,6 @@
 #pragma once
 
+#ifndef ALAYA_CLOUD_GRID_DEVICE
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -26,7 +27,12 @@ struct VolumeConfig {
   bool scatterEmission;
 };
 #endif
+#endif
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+#include "cloud_device.inc"
+#else
 #include "cloud_scene.inc"
+#endif
 
 #ifdef ALAYA_DR_VOLUME
 #include "dr_volume.hpp"
@@ -35,11 +41,21 @@ namespace cloud {
 #ifdef ALAYA_MULTI_VOLUME
 constexpr int nx = int(208*volumeGridScale), ny = int(124*volumeGridScale), nz = int(100*volumeGridScale);
 #else
+#ifdef __METAL_VERSION__
+constant int nx = 208, ny = 124, nz = 100;
+#else
 constexpr int nx = 208, ny = 124, nz = 100;
 #endif
+#endif
+#ifdef __METAL_VERSION__
+constant float extinction = 1.02f;
+constant F sunColor{1.f, .57f, .27f};
+constant F skyColor{.23f, .35f, .62f};
+#else
 constexpr float extinction = 1.02f;
 constexpr F sunColor{1.f, .57f, .27f};
 constexpr F skyColor{.23f, .35f, .62f};
+#endif
 FN F lightDirection() { return norm(cloudSun); }
 
 FN float blend(float a, float b, float w) { return a + (b - a) * w; }
@@ -51,7 +67,7 @@ FN float ramp(float lo, float hi, float v) {
 FN int index(int x, int y, int z) { return x + nx*(y + ny*z); }
 
 template <typename T>
-FN T sampleGrid(const T *grid, F p, F lower, F inverseSize) {
+FN T sampleGrid(DEV const T *grid, F p, F lower, F inverseSize) {
   const F u = (p-lower)*inverseSize;
   if (u.x<0 || u.x>1 || u.y<0 || u.y>1 || u.z<0 || u.z>1) return T{};
   const F g{u.x*(nx-1), u.y*(ny-1), u.z*(nz-1)};
@@ -67,7 +83,7 @@ FN T sampleGrid(const T *grid, F p, F lower, F inverseSize) {
                           blend(grid[high+nx],grid[high+nx+1],a),b),c);
 }
 
-FN bool clipBox(F origin, F ray, F lower, F upper, float &near, float &far) {
+FN bool clipBox(F origin, F ray, F lower, F upper, LOCAL float &near, LOCAL float &far) {
   for (int i=0; i<3; ++i) {
     const float d = i==0 ? ray.x : i==1 ? ray.y : ray.z;
     const float o = i==0 ? origin.x : i==1 ? origin.y : origin.z;
@@ -126,6 +142,7 @@ FN F invSize() {
   return {1 / (cloudMax.x-cloudMin.x), 1 / (cloudMax.y-cloudMin.y),
           1 / (cloudMax.z-cloudMin.z)};
 }
+#ifndef ALAYA_CLOUD_GRID_DEVICE
 // The host bakes both grids. A CUDA kernel reads device copies of them.
 #ifdef __CUDACC__
 __device__ const float *deviceDensity;
@@ -157,16 +174,17 @@ FN const float *sunlightData() {
 std::vector<F> emission;
 #endif
 
+#endif
 template <typename T>
-FN T sample(const T *grid, F p) {
+FN T sample(DEV const T *grid, F p) {
   return sampleGrid(grid,p,cloudMin,invSize());
 }
 
-FN bool clip(F origin, F ray, float &near, float &far) {
+FN bool clip(F origin, F ray, LOCAL float &near, LOCAL float &far) {
   return clipBox(origin,ray,cloudMin,cloudMax,near,far);
 }
 
-#ifndef __CUDACC__
+#if !defined(__CUDACC__) && !defined(ALAYA_CLOUD_GRID_DEVICE)
 inline float hash(int x, int y, int z) {
   uint32_t h = uint32_t(x)*0x83d2e73bu ^ uint32_t(y)*0xa24baed5u
              ^ uint32_t(z)*0x9fb21c65u ^ cloudSeed;
@@ -268,7 +286,30 @@ inline void bake(Scene) {
 
 #endif
 
-FN F composite(F background, F origin, F ray, float far) {
+#ifdef ALAYA_METAL_CLOUD
+inline F bakedTint() {
+#ifdef ALAYA_DR_VOLUME
+  if (!emission.empty())
+    throw runtime_error("The Metal cloud preview does not support volume emission");
+  if (drLegacyCloud) {
+    const auto &tint = drvolume::field.globals.Cl;
+    return {float(tint[0]),float(tint[1]),float(tint[2])};
+  }
+  return drTint;
+#else
+  return {1,1,1};
+#endif
+}
+#endif
+
+FN F composite(F background, F origin, F ray, float far
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+               , DEV const float *densityGrid, DEV const float *sunlightGrid, F tint
+#endif
+               ) {
+#ifndef ALAYA_CLOUD_GRID_DEVICE
+  const float *densityGrid = densityData(), *sunlightGrid = sunlightData();
+#endif
   float near=0;
   if (!clip(origin,ray,near,far)) return background;
   constexpr float maxStep=.22f;
@@ -283,20 +324,22 @@ FN F composite(F background, F origin, F ray, float far) {
   F light{0,0,0};
   for (int i=0; i<count && transmission>.003f; ++i) {
     const F p=origin+ray*(near+(i+.5f)*step);
-    const float rho=sample(densityData(),p);
+    const float rho=sample(densityGrid,p);
 #ifdef ALAYA_GOD_RAYS
     const float fog = hazeAt(p);
     if (rho<.0002f && fog<=0.f) continue;
 #else
     if (rho<.0002f) continue;
 #endif
-    const float optical=sample(sunlightData(),p);
+    const float optical=sample(sunlightGrid,p);
     const float shadow=exp(-optical*extinction);
     const float diffuse=exp(-optical*.21f);
     const float height=ramp(cloudMin.z,cloudMax.z,p.z);
     F source=skyColor*(.34f+.25f*height)
                   + sunColor*(.34f*diffuse+.94f*forward*shadow);
-#ifdef ALAYA_DR_VOLUME
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+    source=source*tint;
+#elif defined(ALAYA_DR_VOLUME)
     if (drLegacyCloud) {
       const auto &tint=drvolume::field.globals.Cl;
       source=source*F{float(tint[0]),float(tint[1]),float(tint[2])};
@@ -319,7 +362,13 @@ FN F composite(F background, F origin, F ray, float far) {
       continue;
     }
 #endif
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+    // Avoid cancellation for small optical depths using only MSL core math.
+    const float tau = rho*extinction*step;
+    const float opacity = tau < .01f ? tau*(1.f-tau*(.5f-tau/6.f)) : 1.f-exp(-tau);
+#else
     const float opacity=-expm1(-rho*extinction*step);
+#endif
     light=light+source*(transmission*opacity);
     transmission*=1-opacity;
   }

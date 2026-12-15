@@ -278,7 +278,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--height", type=int)
     parser.add_argument("--spp", type=int)
-    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--backend", choices=("cpu", "cuda", "metal", "reference"), default="cpu")
     parser.add_argument("--dr-volume", action="store_true")
     parser.add_argument("--time", type=float, default=0.)
     parser.add_argument("--wind", type=float, nargs=3, default=(.85, .1, .03))
@@ -353,6 +353,11 @@ def main():
             check_cuda()
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             parser.error(str(exc))
+    metal_cloud = args.backend in ("metal", "reference")
+    if metal_cloud and (multiple or custom_shader or "god_rays" in settings):
+        parser.error("Metal cloud preview supports the built-in cloud or --dr-volume without god_rays")
+    if args.backend == "metal" and sys.platform != "darwin":
+        parser.error("Metal requires macOS")
     with tempfile.TemporaryDirectory(prefix="cloud-", dir=Path("build").resolve()) as tmp:
         folder = Path(tmp)
         extra = []
@@ -380,6 +385,34 @@ def main():
             subprocess.run([*host, "-DGPU", "-c", "render.cpp", "-o", obj], check=True)
             subprocess.run(["nvcc", "-std=c++17", "-O3", "-DALAYA_ACCEL", "-DALAYA_CLOUDS",
                             "-arch=native", "-I"+str(folder), "cuda.cu", obj, "-o", exe], check=True)
+        elif metal_cloud:
+            (folder/"device.inc").write_text(device_code(scene, generate, vec, num))
+            lower, upper = volume_bounds(settings["bounds"])
+            (folder/"cloud_device.inc").write_text(
+                "#ifdef __METAL_VERSION__\n#define CLOUD_CONSTANT constant\n"
+                "#else\n#define CLOUD_CONSTANT constexpr\n#endif\n" +
+                f"CLOUD_CONSTANT F cloudMin={vec(lower)}, cloudMax={vec(upper)}, "
+                f"cloudSun={vec(sun_direction(settings))};\n#undef CLOUD_CONSTANT\n")
+            obj, gpu = folder/"host.o", folder/"gpu.o"
+            # Compile the baking host with the vendored ABI, and the renderer
+            # with device-visible grid pointers instead of CPU shader state.
+            host_compile = [str(arg) for arg in extra if str(arg).startswith(("-D","-I"))]
+            subprocess.run([*host, *host_compile, "-DGPU", "-DALAYA_METAL_CLOUD",
+                            "-c", "render.cpp", "-o", obj], check=True)
+            if args.backend == "metal":
+                subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-fobjc-arc",
+                                "-DALAYA_ACCEL", "-DALAYA_METAL_CLOUD", "-c", "metal.mm", "-o", gpu],
+                               check=True)
+                link = ["-framework", "Metal", "-framework", "Foundation"]
+                env["ALAYA_METAL_SCENE"] = str(folder/"device.inc")
+                env["ALAYA_METAL_CLOUD_SCENE"] = str(folder/"cloud_device.inc")
+                env.pop("ALAYA_METAL_DR", None)
+            else:
+                subprocess.run([*host, "-DALAYA_CLOUD_GRID_DEVICE", "-c",
+                                "device_reference.cpp", "-o", gpu], check=True)
+                link = []
+            subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-pthread",
+                            obj, gpu, *extra, *link, "-o", exe], check=True)
         else:
             subprocess.run([*host, "render.cpp", *extra, "-o", exe], check=True)
         for frame in range(args.frames):
@@ -397,6 +430,7 @@ def main():
                             "0", "0", "0", "1", ".86", *assets], check=True, env=env)
             png(ppm, args.output if args.frames == 1 else
                 args.output.with_name(f"{args.output.stem}_{frame:04d}.png"))
+    print(f"Alaya cloud backend={args.backend}", file=sys.stderr)
 
 
 if __name__ == "__main__":

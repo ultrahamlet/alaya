@@ -6,6 +6,18 @@ Mac の GPU (Metal) でも、`.lisp` のシェーダーを使えるようにす�
 Metal 側は未着手で、この文書の Metal に関する部分は**実機で確認していません**。
 Linux (CPU と CUDA) で動いている仕組みと、そこから読み取れる注意点をまとめます。
 
+## 実装と検証の追記
+
+組み込み方式のサーフェス経路を追加しました。`accelerator.py` が Lisp からコードを生成し、
+`metal.mm` がランタイムと一緒に MSL ソースへ展開します。ボリュームと独立した
+`.metallib` への対応は、今回の変更には含みません。
+
+Mac の CPU で DR コアの読み込みを確認しました。Metal 用の変換結果を CPU のデバイス参照
+経路で動かすと、wood、marble、stripes は CPU コアの描画と平均 0.01735/255 の差でした。
+Metal の GPU を取得できなかったため、MSL コンパイルと GPU 描画は未検証です。
+実機の Terminal で `python3 test_metal_dr.py` を実行すると、CPU と Metal の画像を
+比較できます。GPU のない環境では `python3 test_metal_dr.py reference` が使えます。
+
 ## 引き継ぎたい考え方
 
 1. **シェーダーの元は1つの `.lisp`**。CPU 用、GPU 用に別のコードを書かない。

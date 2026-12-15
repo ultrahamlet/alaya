@@ -19,9 +19,27 @@ model.py にあります。ワールド座標の模様なので、オブジェ�
 
 ## ボリュームシェーダー (雲、煙、炎)
 
-`./alaya clouds` の DR ボリュームは、ビルド済みのコアを読み込みます (CPU のみ)。
+デフォルトはCPUです。`./alaya clouds` の DR ボリュームは、ビルド済みのコアを読み込みます。
 コアは環境変数 `DR_CORE`、`~/Projects/dr_sbcl/lib/shader-cloud.core`、
 `~/Projects/dr_sbcl/lib/shader.core` の順で選択します。
+
+### 単一の雲をMetalで描く
+
+```bash
+./alaya clouds examples/clouds/EveningRidges.alaya examples/clouds/EveningRidges.json \
+  build/EveningRidges-metal.png --dr-volume --backend metal --height 360 --spp 4
+python3 test_metal_cloud.py
+python3 test_metal_cloud.py reference
+```
+
+CPUで密度と日照のグリッドを作り、Metalで不透明物との交差と雲のレイマーチを実行します。
+`seconds volume bake` はグリッド生成、`seconds render after bake` は
+レンダラーの準備・積分時間です。後者はMetalのカーネルコンパイル、転送、GPU実行も含みます。
+`reference` は同じデバイス用コードをCPUで実行する検証モードです。
+`--backend metal` では、GPUが使えない場合にエラーになります。
+
+対象は組み込みの雲と `--dr-volume` の標準雲です。カスタムシェーダー、複数ボリューム、
+発光、光芒、陽炎は、このMetal経路の対象外です。
 
 ## SQM との関係
 

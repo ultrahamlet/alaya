@@ -1,7 +1,7 @@
 """dr_sbcl surface shaders for Alaya.
 
 CPU: shader cores are loaded at run time (core_table, core_paths, build_core).
-CUDA: the .lisp sources are translated to C and compiled in (header).
+CUDA and Metal: .lisp sources are translated to C and compiled in (header).
 """
 import math
 import os
@@ -186,7 +186,16 @@ def rewrite(name, code):
     return dict(zip((s.lower() for s in symbols), classes)), body
 
 
-def header(scene):
+def metal_body(name, body):
+    """Adapt the generated C to the thread address space and the MSL runtime."""
+    # The shared runtime has no Metal implementation for string arguments.
+    if re.search(r'"|\bString\b|\b(?:transform|texture)_\s*\(', body):
+        raise ValueError(f"{name}: string arguments and string-based shader hooks are not supported on Metal")
+    body = body.replace("sgv->surfaceArgs", "sgv->store")
+    return re.sub(r"\bContext \*", "LOCAL Context *", body)
+
+
+def header(scene, *, metal=False):
     """C++ for every shader the scene's materials use."""
     slots = list(scene.materials)
     resolved = {material: (source_file(spec), params) for material, (spec, params) in scene.shaders.items()}
@@ -197,12 +206,15 @@ def header(scene):
         name, code = translated[file]
         ids[file] = index
         args[file], body = rewrite(name, code)
+        if metal:
+            body = metal_body(name, body)
         lines.append(f"namespace shader{index} {{  // {file.name}\n{body}\n}}")
     lines.append("FN int shaderFor(int slot) {\n  switch (slot) {")
     for material, (file, _) in resolved.items():
         lines.append(f"    case {slots.index(material)}: return {ids[file]};")
     lines.append("    default: return -1;\n  }\n}")
-    lines.append("FN void run(int slot, Context *sgv) {\n  switch (slot) {")
+    lines.append("FN void run(int slot, LOCAL Context *sgv) {\n  switch (slot) {")
+    param_store = "store" if metal else "surfaceArgs"
     for material, (file, params) in resolved.items():
         lines.append(f"    case {slots.index(material)}: {{\n      shader{ids[file]}::init(sgv);")
         order = list(args[file])
@@ -213,7 +225,7 @@ def header(scene):
             if len(values) != (1 if args[file][key] == "f" else 3):
                 raise ValueError(f"{material}: wrong value for {key}")
             for i, value in enumerate(values):
-                lines.append(f"      sgv->surfaceArgs[{order.index(key)}][{i}] = {float(value)!r}f;")
+                lines.append(f"      sgv->{param_store}[{order.index(key)}][{i}] = {float(value)!r}f;")
         if scale != 1 or axes != [0, 1, 2]:
             # Solid textures read Pg, so this sets their size and grain direction.
             lines.append("      { const float q[3] = {sgv->Pg[0], sgv->Pg[1], sgv->Pg[2]};")

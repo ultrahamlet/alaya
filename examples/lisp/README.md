@@ -37,17 +37,22 @@ CPU の描画は SQM と同じく、ビルド済みの**シェーダーコア**�
 - コアは OS と CPU ごとに別です。リポジトリには入れていません (`.gitignore`)。
 - 呼び出し規約のヘッダーは [dr_abi](../../dr_abi/README.md) にあります。SQM のインストールは不要です。
 
-## CUDA
+## CUDA と Metal
 
-GPU は CPU 用のコアを読み込めません。`BACKEND=cuda` のときは、`.lisp` を C に変換して
+GPU は CPU 用のコアを読み込めません。`BACKEND=cuda` または `BACKEND=metal` のときは、`.lisp` を C に変換して
 レンダラーと一緒にコンパイルします。SBCL と `dr_sbcl` のソースが毎回必要で、
-`.lisp` の変更は次の描画に反映されます。
+`.lisp` の変更は次の描画に反映されます。Metal は、変換結果を MSL のソースに組み込みます。
+文字列の引数や文字列ベースのフックを持つシェーダーは、Metal 用の変換でエラーになります。
+この経路はサーフェスシェーダーが対象です。`:volume` は引き続き CPU で描画します。
 
 ## 実行
 
 ```sh
 ./alaya examples/lisp/Shaders.alaya build/Shaders.png
-BACKEND=cuda ./alaya examples/lisp/Shaders.alaya build/Shaders.png
+BACKEND=cuda ./alaya examples/lisp/Shaders.alaya build/Shaders-cuda.png
+BACKEND=metal ALAYA_STRICT_GPU=1 ./alaya examples/lisp/Shaders.alaya build/Shaders-metal.png
+python3 test_metal_dr.py
+python3 test_metal_dr.py reference
 ```
 
 `dr_sbcl` の場所は `DR_HOME` (既定は `~/Projects/dr_sbcl`)、SBCL は `SBCL` で指定できます。
@@ -72,4 +77,3 @@ BACKEND=cuda ./alaya examples/lisp/Shaders.alaya build/Shaders.png
   ガラスは材質の `(ior 1.5)` を使ってください。
 - `:displacement`、`:light` シェーダーは使えません。`:volume` は `./alaya clouds` で使います。
 - 座標変換はすべてワールド座標です。メッシュの UV はありません。
-- Metal には対応していません。

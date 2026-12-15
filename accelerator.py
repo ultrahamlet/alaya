@@ -93,8 +93,8 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     lisp=[]
     shaded=bool(getattr(scene,'shaders',None))
     if shaded:
-        if chosen not in ('cpu','cuda'):
-            raise ValueError('DR shaders need the cpu or cuda backend')
+        if chosen not in ('cpu','cuda','metal','reference'):
+            raise ValueError('DR shaders need the CPU, CUDA, Metal or reference backend')
         import dr_lisp
     def core_build():
         # CPU: shader cores stay separate and are loaded at run time, as in SQM.
@@ -111,10 +111,10 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     try:
         if chosen=='cuda': check_cuda()
         if chosen=='metal' and sys.platform!='darwin':raise RuntimeError('Metal requires macOS')
-        if chosen=='cuda' and shaded:
+        if chosen in ('cuda','metal','reference') and shaded:
             # A GPU cannot load a CPU library, so the shaders are compiled in.
-            (folder/'drshaders.inc').write_text(dr_lisp.header(scene))
-            lisp=['-DALAYA_LISP']
+            (folder/'drshaders.inc').write_text(dr_lisp.header(scene, metal=chosen in ('metal','reference')))
+            if chosen!='metal': lisp=['-DALAYA_LISP']
         if chosen!='cpu':
             (folder/'device.inc').write_text(device_code(scene,generate,vec,num))
             obj=folder/'host.o'
@@ -126,8 +126,12 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
                 run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
-                run(base+['device_reference.cpp',obj,'-o',exe])
-            subprocess.run([exe,*args],env={**os.environ,'ALAYA_METAL_SCENE':str(folder/'device.inc')},check=True)
+                run(base+lisp+['device_reference.cpp',obj,'-o',exe])
+            env={**os.environ,'ALAYA_METAL_SCENE':str(folder/'device.inc')}
+            env.pop('ALAYA_METAL_DR', None)
+            if chosen=='metal' and shaded:
+                env['ALAYA_METAL_DR']=str(folder/'drshaders.inc')
+            subprocess.run([exe,*args],env=env,check=True)
     except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
         if strict or chosen=='reference' or os.getenv('ALAYA_STRICT_GPU')=='1':
             raise

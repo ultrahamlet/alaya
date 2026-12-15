@@ -36,6 +36,10 @@ struct Scene {
   DEV const DBall *balls;
   DEV const DCell *cells;
   DEV const int *ids;
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+  DEV const float *cloudDensity, *cloudSunlight;
+  F cloudTint;
+#endif
 };
 struct Camera {
   F eye, right, up, front;
@@ -531,7 +535,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   return result;
 }
 #ifdef ALAYA_CLOUDS
-FN F volumeBackground(Scene g, Camera c, F d, const Hit &hit, float distanceBefore, unsigned &s) {
+FN F volumeBackground(Scene g, Camera c, F d, LOCAL const Hit &hit, float distanceBefore, LOCAL unsigned &s) {
   const F sky = cloud::sky(d);
   if (hit.index<0) return sky;
   const F surface = pathSample(g,c,d,s);
@@ -567,7 +571,11 @@ FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
     }
 #endif
     const F base = volumeBackground(g,c,d,hit,0,s);
-    sum=sum+cloud::composite(base,c.eye,d,hit.dist);
+    sum=sum+cloud::composite(base,c.eye,d,hit.dist
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+                             ,g.cloudDensity,g.cloudSunlight,g.cloudTint
+#endif
+                             );
 #else
     sum = sum + pathSample(g, c, d, s);
 #endif
