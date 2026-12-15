@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <cstdint>
 #include <chrono>
+#include <thread>
+#include <atomic>
 struct Ball {
   F center, radii, exponent;
   float weight;
@@ -74,50 +76,120 @@ struct BlobField {
     }
     F extent=hi-lo;
     cells.push_back({(hi+lo)*.5f,.50001f*max({extent.x,extent.y,extent.z})});
-    split(0,0,std::move(ids));
+    // Large fields hand their depth-3 subtrees to workers; small ones stay serial.
+    taskDepth=balls.size()>=1000000?3:-1;
+    split(cells,pool,0,0,std::move(ids),taskDepth>=0);
+    runJobs();
     pool.shrink_to_fit();
     cells.shrink_to_fit();
     buildSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
   }
 
-  void split(int index,int depth,vector<int> ids){
-    const F c=cells[index].center;
-    const float h=cells[index].half*.5f;
+  // A deferred subtree: one node's eight children and everything below them.
+  // Jobs are created by the serial pass in depth-first order and appended in
+  // that same order, so the finished layout never depends on the thread count.
+  struct Chunk {
+    int parent; float half; int depth;
+    F centers[8];
+    vector<int> kids[8];
+    vector<BlobCell> cells;
+    vector<int> pool;
+  };
+  vector<Chunk> jobs;
+  int taskDepth=-1;
+
+  void split(vector<BlobCell> &C,vector<int> &P,int index,int depth,vector<int> ids,bool defer){
+    const F c=C[index].center;
+    const float h=C[index].half*.5f;
     if(depth<maxDepth && ids.size()>8 && h>0){
       vector<int> children[8];
       F centers[8];
       size_t refs=0;
-      for(int k=0;k<8;k++){
-        F mid=centers[k]=c+F{k&1?h:-h,k&2?h:-h,k&4?h:-h};
+      for(int k=0;k<8;k++) centers[k]=c+F{k&1?h:-h,k&2?h:-h,k&4?h:-h};
+      auto classify=[&](int k){
+        const F mid=centers[k];
         for(int id:ids){
           const auto &b=balls[id];
           F q=b.center-mid,r=b.bounds();
           if(fabsf(q.x)>h+r.x || fabsf(q.y)>h+r.y || fabsf(q.z)>h+r.z) continue;
           children[k].push_back(id);
         }
-        refs+=children[k].size();
+      };
+      // The shallow nodes are few and hold huge lists, so split them by child.
+      // Each child owns its vector, so the ids stay ascending either way.
+      if(defer && ids.size()>=(size_t(1)<<16)){
+        vector<std::thread> part;
+        for(int k=0;k<8;k++) part.emplace_back(classify,k);
+        for(auto &t:part) t.join();
+      } else {
+        for(int k=0;k<8;k++) classify(k);
       }
+      for(int k=0;k<8;k++) refs+=children[k].size();
       // Keep the parent if splitting would mostly duplicate its list.
       if(refs && refs<=4*ids.size()){
-        int first=int(cells.size());
-        cells[index].first=first;
-        for(F mid:centers) cells.push_back({mid,h});
         vector<int>().swap(ids);
-        for(int k=0;k<8;k++) split(first+k,depth+1,std::move(children[k]));
+        if(defer && depth==taskDepth){
+          jobs.push_back(Chunk{index,h,depth});
+          Chunk &j=jobs.back();
+          for(int k=0;k<8;k++){ j.centers[k]=centers[k]; j.kids[k]=std::move(children[k]); }
+          return;
+        }
+        int first=int(C.size());
+        C[index].first=first;
+        for(F mid:centers) C.push_back({mid,h});
+        for(int k=0;k<8;k++) split(C,P,first+k,depth+1,std::move(children[k]),defer);
         return;
       }
     }
-    cells[index].offset=pool.size();
+    C[index].offset=P.size();
     // Tighten supports only after partitioning so the bisection grid stays stable.
     for(int id:ids){
       const Ball &b=balls[id];
       F q=b.center-c,r=b.bounds();
-      float half=cells[index].half;
+      float half=C[index].half;
       F u{max(0.f,fabsf(q.x)-half)/r.x,max(0.f,fabsf(q.y)-half)/r.y,
           max(0.f,fabsf(q.z)-half)/r.z};
-      if(b.metric(u)<=1.00001f) pool.push_back(id);
+      if(b.metric(u)<=1.00001f) P.push_back(id);
     }
-    cells[index].count=int(pool.size()-cells[index].offset);
+    C[index].count=int(P.size()-C[index].offset);
+  }
+
+  // Build the deferred subtrees on worker threads, then append them in job order.
+  void runJobs(){
+    if(jobs.empty()) return;
+    std::atomic<size_t> next{0};
+    auto worker=[&]{
+      for(;;){
+        size_t i=next++;
+        if(i>=jobs.size()) return;
+        Chunk &j=jobs[i];
+        j.cells.reserve(8);
+        for(int k=0;k<8;k++) j.cells.push_back({j.centers[k],j.half});
+        for(int k=0;k<8;k++) split(j.cells,j.pool,k,j.depth+1,std::move(j.kids[k]),false);
+        for(int k=0;k<8;k++) vector<int>().swap(j.kids[k]);
+      }
+    };
+    unsigned n=std::thread::hardware_concurrency();
+    if(n<1u) n=1u;
+    if(n>32u) n=32u;
+    if(n>jobs.size()) n=unsigned(jobs.size());
+    vector<std::thread> workers;
+    for(unsigned i=0;i<n;i++) workers.emplace_back(worker);
+    for(auto &w:workers) w.join();
+    for(Chunk &j:jobs){
+      int base=int(cells.size());
+      size_t pbase=pool.size();
+      cells[j.parent].first=base;
+      for(BlobCell cell:j.cells){
+        if(cell.first>=0) cell.first+=base;
+        cell.offset+=pbase;
+        cells.push_back(cell);
+      }
+      pool.insert(pool.end(),j.pool.begin(),j.pool.end());
+      vector<BlobCell>().swap(j.cells);
+      vector<int>().swap(j.pool);
+    }
+    vector<Chunk>().swap(jobs);
   }
 
   float density(F p,BlobIds ids) const {

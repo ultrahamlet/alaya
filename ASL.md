@@ -173,15 +173,13 @@ Threshold and group are retained on round trip. Separate objects never fuse,
 even with equal group numbers.
 
 One field of 87,158,171 records loads and renders. On a 36-core Linux CPU at
-760 x 800, 48 spp and depth 2, that hair field took 375.5 seconds to build and
-30.0 seconds to shade as a single object, against 207.8 and 80.6 seconds when
+760 x 800, 48 spp and depth 2, that hair field took 54.9 seconds to build and
+30.5 seconds to shade as a single object, against 44.5 and 83.2 seconds when
 the same records were split across six files. Shading is 2.7 times faster
-because each ray walks one octree instead of six, while the extra depth the
-merged field asks for costs build time, which is still single threaded.
-Splitting wins at this sampling rate and merging wins above roughly 3.3 times
-the samples. Peak RSS was 25.7 GB merged and 20.8 GB split. The two images
-differ only inside the hair, where strands a file boundary had kept apart now
-fuse. No deform, full SSQ import, MCP file uploads or browser editing.
+because each ray walks one octree instead of six, and one field wins overall,
+1:40 against 2:22. Peak RSS was 26.2 GB merged and 22.5 GB split. The two
+images differ only inside the hair, where strands a file boundary had kept
+apart now fuse. No deform, full SSQ import, MCP file uploads or browser editing.
 GPU bulk buffers are available starting with Phase 7C. Only open trusted local scenes.
 
 Run from the project root.
@@ -217,6 +215,20 @@ All six raw PPMs matched. Storage sums the capacity of the cell vector
 and all leaf/internal index vectors or pooled indices for 48,450 cells.
 It excludes ball records, allocator overhead and build temporaries.
 It does not measure peak RSS. GPU traversal is unchanged.
+
+The build runs on worker threads. A serial pass descends to depth three and
+hands each node's eight children, and everything below them, to a job with its
+own cell and index arrays. Jobs are appended in the depth-first order they were
+created, so the finished layout does not depend on the thread count. The
+shallow nodes are few and hold the largest lists, so they instead split their
+eight child classifications across threads. Fields under one million balls stay
+serial. Every leaf keeps its balls in ascending id order either way, so the
+density sums in the same order: an 87-million-ball field and an 8.7-million-ball
+one both produced byte-identical images against the serial build. On a 36-core
+Linux CPU the larger field built in 54.9 seconds against 375.5, and the same
+records split across six files in 44.5 against 207.8. Eight times finer jobs
+returned 5 percent for 12 percent more peak RSS, so the depth stays at three.
+What remains is bandwidth into the ball records, not imbalance.
 
 ## Phase 7C · Device octrees
 
