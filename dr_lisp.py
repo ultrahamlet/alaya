@@ -90,7 +90,9 @@ def sqm_dist():
 def core_paths(scene):
     """Cores to load, first match wins: next to a scene's .lisp, then DR_CORE or dr_sbcl's."""
     paths = []
-    for spec in dict.fromkeys(spec for spec, _ in scene.shaders.values() if isinstance(spec, Path)):
+    bindings = list(scene.shaders.values()) + list(scene.bumps.values())
+    bindings += [(entry[0], entry[1]) for entry in scene.displacements.values()]
+    for spec in dict.fromkeys(spec for spec, _ in bindings if isinstance(spec, Path)):
         core = spec.with_suffix(".core")
         if not core.is_file():
             # A scene's own shader has no core yet: build it once. An existing core is never replaced.
@@ -119,19 +121,30 @@ def core_paths(scene):
 
 
 def core_table(scene):
-    """drcore.inc: which shader and parameters each material slot uses."""
+    """drcore.inc: surface, bump and displacement shader bindings by material slot."""
     slots = list(scene.materials)
-    lines, rows = [], []
+    lines, rows, bump_rows, displacement_rows = [], [], [], []
     for i, (material, (spec, params)) in enumerate(scene.shaders.items()):
         own, scale, axes = split_params(material, params)
-        if any(len(values) not in (1, 3) for _, values in own):
-            raise ValueError(f"{material}: parameters take one or three numbers")
         entries = ", ".join('{"%s", %d, {%s}}' % (key.upper(), len(values), ", ".join(repr(float(v)) for v in values))
                             for key, values in own)
         lines.append(f"static const CoreParam coreParams{i}[] = {{{entries or '{nullptr, 0, {0}}'}}};")
-        rows.append(f'  {{{slots.index(material)}, "{shader_name(spec)}", coreParams{i}, {len(own)}, '
-                    f'{float(scale)!r}, {{{axes[0]}, {axes[1]}, {axes[2]}}}}}')
-    return "\n".join(lines) + "\nstatic const CoreMaterial coreMaterials[] = {\n" + ",\n".join(rows) + "\n};\n"
+        rows.append(f'  {{{slots.index(material)}, "{shader_name(spec)}", coreParams{i}, {len(own)}, {float(scale)!r}, {{{axes[0]}, {axes[1]}, {axes[2]}}}}}')
+    for i, (material, (spec, params)) in enumerate(scene.bumps.items()):
+        entries = ", ".join('{"%s", %d, {%s}}' % (key.upper(), len(values), ", ".join(repr(float(v)) for v in values))
+                            for key, values in params)
+        lines.append(f"static const CoreParam bumpParams{i}[] = {{{entries or '{nullptr, 0, {0}}'}}};")
+        bump_rows.append(f'  {{{slots.index(material)}, "{shader_name(spec)}", bumpParams{i}, {len(params)}}}')
+    for i, (material, (spec, params, amplitude, lipschitz)) in enumerate(scene.displacements.items()):
+        entries = ", ".join('{"%s", %d, {%s}}' % (key.upper(), len(values), ", ".join(repr(float(v)) for v in values))
+                            for key, values in params)
+        lines.append(f"static const CoreParam displacementParams{i}[] = {{{entries or '{nullptr, 0, {0}}'}}};")
+        displacement_rows.append(f'  {{{slots.index(material)}, "{shader_name(spec)}", displacementParams{i}, {len(params)}, {float(amplitude)!r}, {float(lipschitz)!r}}}')
+    # Keep the table defined even when a scene has no bump shaders; the CPU
+    # host includes it unconditionally.
+    bump_decl = "static const CoreBump coreBumps[] = {\n" + (",\n".join(bump_rows) if bump_rows else "  {-1, nullptr, nullptr, 0}") + "\n};\n"
+    displacement_decl = "static const CoreDisplacement coreDisplacements[] = {\n" + (",\n".join(displacement_rows) if displacement_rows else "  {-1, nullptr, nullptr, 0, 0, 0}") + "\n};\n"
+    return "\n".join(lines) + "\nstatic const CoreMaterial coreMaterials[] = {\n" + ",\n".join(rows) + "\n};\n" + bump_decl + displacement_decl
 
 
 def build_core(out, items):

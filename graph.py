@@ -116,6 +116,8 @@ class Graph:
     ior: dict=field(default_factory=dict)  # glass materials only
     shaders: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
     aspect: float=None  # width / height; None keeps the renderer's 3:4
+    bumps: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
+    displacements: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
 
     def flatten(self):
         def visit(name,parent,active):
@@ -158,7 +160,7 @@ class Graph:
 
 
 def read_graph(root,path):
-    mats,lights,nodes,ior,shaders={},{},{},{},{}
+    mats,lights,nodes,ior,shaders,bumps,displacements={},{},{},{},{},{},{}
     aspect=None
     cam=cfg=None
     for kind,*parts in root[2:]:
@@ -184,7 +186,7 @@ def read_graph(root,path):
         if not isinstance(name,str) or not name or name in mats or name in lights or name in nodes:
             raise ValueError('invalid or duplicate name')
         if kind=='material':
-            p=prop(items,'color roughness metallic','ior shader')
+            p=prop(items,'color roughness metallic','ior shader bump displacement')
             c,r,m=xyz(p['color']),scalar(p['roughness']),scalar(p['metallic'])
             if min(c)<0 or not 0.02<=r<=1 or not 0<=m<=1:
                 raise ValueError('invalid material')
@@ -198,6 +200,52 @@ def read_graph(root,path):
                 if source.endswith('.lisp'): source=(path.parent/source).resolve()
                 shaders[name]=(source,
                                [(k,[float(x) for x in v]) for k,*v in params])
+            if 'bump' in p:
+                bump_items=p['bump']
+                source_item=next((item for item in bump_items if item[0]=='shader'),None)
+                if not source_item or len(source_item)<2:
+                    raise ValueError('bump needs (shader NAME)')
+                source=source_item[1]
+                if not isinstance(source,str) or not re.fullmatch(r'[A-Za-z0-9_./-]+',source):
+                    raise ValueError('invalid bump shader name')
+                if source.endswith('.lisp'): source=(path.parent/source).resolve()
+                params=[]
+                for item in bump_items:
+                    if item[0]=='param' and len(item)>=3:
+                        params.append((item[1],[float(x) for x in item[2:]]))
+                bumps[name]=(source,params)
+            if 'displacement' in p:
+                displacement_items=p['displacement']
+                amplitudes=[item for item in displacement_items if item[0]=='amplitude']
+                bounds=[item for item in displacement_items if item[0]=='lipschitz']
+                if len(amplitudes)!=1 or len(amplitudes[0])!=2 or len(bounds)!=1 or len(bounds[0])!=2:
+                    raise ValueError('displacement needs (amplitude VALUE) and (lipschitz BOUND)')
+                amplitude=scalar(amplitudes[0][1:])
+                lipschitz=scalar(bounds[0][1:])
+                if not 0<amplitude<=10 or not 0<lipschitz<=10000:
+                    raise ValueError('displacement amplitude must be in (0, 10] and lipschitz in (0, 10000]')
+                shader_items=[item for item in displacement_items if item[0]=='shader']
+                if len(shader_items)!=1 or len(shader_items[0])!=2:
+                    raise ValueError('displacement needs exactly one (shader NAME)')
+                source_item=shader_items[0]
+                source=source_item[1]
+                if not isinstance(source,str) or not re.fullmatch(r'[A-Za-z0-9_./-]+',source):
+                    raise ValueError('invalid displacement shader name')
+                if source.endswith('.lisp'): source=(path.parent/source).resolve()
+                params=[]
+                names=set()
+                for item in displacement_items:
+                    if item[0] in ('shader','amplitude','lipschitz'):
+                        continue
+                    if (item[0]!='param' or len(item)<3 or not isinstance(item[1],str)
+                            or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*',item[1]) or item[1] in names):
+                        raise ValueError('displacement parameters use unique (param NAME VALUE...) entries')
+                    values=[float(x) for x in item[2:]]
+                    if len(values) not in (1,3) or not all(map(math.isfinite,values)):
+                        raise ValueError('displacement parameters need one or three finite numbers')
+                    names.add(item[1])
+                    params.append((item[1],values))
+                displacements[name]=(source,params,amplitude,lipschitz)
             if 'ior' in p:
                 ior[name]=scalar(p['ior'])
                 if not 0.2<=ior[name]<=4: raise ValueError('ior must be in [0.2, 4]')
@@ -237,7 +285,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -260,7 +308,18 @@ def write_graph(g,path):
             source,params=g.shaders[name]
             values=''.join(f' ({k} {v(x)})' for k,x in params)
             glass=f' (shader {quote(os.path.relpath(source,path.parent) if isinstance(source,Path) else source)}{values})'
-        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass})')
+        bump=''
+        if name in g.bumps:
+            source,params=g.bumps[name]
+            values=''.join(f' (param {k} {v(x)})' for k,x in params)
+            bump=f' (bump (shader {quote(os.path.relpath(source,path.parent) if isinstance(source,Path) else source)}){values})'
+        displacement=''
+        if name in g.displacements:
+            source,params,amplitude,lipschitz=g.displacements[name]
+            values=''.join(f' (param {k} {v(x)})' for k,x in params)
+            displacement=(f' (displacement (shader {quote(os.path.relpath(source,path.parent) if isinstance(source,Path) else source)}) '
+                          f'(amplitude {amplitude}) (lipschitz {lipschitz}){values})')
+        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass}{bump}{displacement})')
     for name,(k,a,c,i) in g.lights.items():
         lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')
     for name,(kind,(pos,deg,s,mat,data)) in g.nodes.items():
@@ -302,15 +361,16 @@ def compile_graph(g,generate,vec,num):
     loaders=[]
     for w,mat,data in g.flatten():
         idx=list(g.materials).index(mat) if mat else -1
+        disp_amp=g.displacements.get(mat,(None,None,0.,0.))[2]
         tr='{'+','.join([vec(w.offset),*(vec(row) for row in w.rot),num(w.scale),str(idx)])+'}'
         if isinstance(data,Bulk):
             width={'xyzs':4,'xyzsw':5,'xyzs3r3':9}[data.fmt]
-            loaders.append(f'blobFields.emplace_back(Placement{tr},1.f,readBulk(files[{len(bulk)}],{width},{num(data.weight)}));')
+            loaders.append(f'blobFields.emplace_back(Placement{tr},1.f,readBulk(files[{len(bulk)}],{width},{num(data.weight)}),{num(disp_amp)});')
             bulk.append(data.file)
         elif isinstance(data,Blob):
             balls=['{'+','.join((vec(pos),vec(axes),vec(power),num(weight)))+'}'
                    for pos,axes,power,weight in data.balls]
-            blobs.append('{'+tr+','+num(data.iso)+',{'+','.join(balls)+'}}')
+            blobs.append('{'+tr+','+num(data.iso)+',{'+','.join(balls)+'},'+num(disp_amp)+'}')
         elif isinstance(data,Path):
             if not data.is_file(): raise FileNotFoundError(data)
             paths.append(data)
