@@ -1,9 +1,22 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 using namespace std;
+// Workers for the image and for the octree build. Follows the machine, so a
+// bigger host is used without a rebuild. ALAYA_THREADS pins it for a
+// measurement or on a shared box.
+inline unsigned workerCount() {
+  if (const char *s = getenv("ALAYA_THREADS")) {
+    long v = strtol(s, nullptr, 10);
+    if (v > 0) return unsigned(v);
+  }
+  unsigned n = thread::hardware_concurrency();
+  return n ? n : 1u;
+}
 struct V {
   double x, y, z;
   V operator+(V b) const { return {x + b.x, y + b.y, z + b.z}; }

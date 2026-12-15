@@ -346,7 +346,7 @@ int main(int argc, char **argv) try {
         rgb[j] = renderPixel({t.data(), b.empty()?nullptr:b.data()}, cam, j, 0, spp);
     }
   };
-  for (unsigned i = 0; i < clamp(thread::hardware_concurrency(), 1u, 12u); i++)
+  for (unsigned i = 0; i < workerCount(); i++)
     pool.emplace_back(worker);
   for (auto &th : pool)
     th.join();

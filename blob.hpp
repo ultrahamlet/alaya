@@ -169,9 +169,7 @@ struct BlobField {
         for(int k=0;k<8;k++) vector<int>().swap(j.kids[k]);
       }
     };
-    unsigned n=std::thread::hardware_concurrency();
-    if(n<1u) n=1u;
-    if(n>32u) n=32u;
+    unsigned n=workerCount();
     if(n>jobs.size()) n=unsigned(jobs.size());
     vector<std::thread> workers;
     for(unsigned i=0;i<n;i++) workers.emplace_back(worker);

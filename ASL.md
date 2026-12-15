@@ -173,11 +173,11 @@ Threshold and group are retained on round trip. Separate objects never fuse,
 even with equal group numbers.
 
 One field of 87,158,171 records loads and renders. On a 36-core Linux CPU at
-760 x 800, 48 spp and depth 2, that hair field took 54.9 seconds to build and
-30.5 seconds to shade as a single object, against 44.5 and 83.2 seconds when
-the same records were split across six files. Shading is 2.7 times faster
+760 x 800, 48 spp and depth 2, that hair field took 53.0 seconds to build and
+16.3 seconds to shade as a single object, against 44.3 and 45.9 seconds when
+the same records were split across six files. Shading is 2.8 times faster
 because each ray walks one octree instead of six, and one field wins overall,
-1:40 against 2:22. Peak RSS was 26.2 GB merged and 22.5 GB split. The two
+1:24 against 1:45. Peak RSS was 26.5 GB merged and 22.7 GB split. The two
 images differ only inside the hair, where strands a file boundary had kept
 apart now fuse. No deform, full SSQ import, MCP file uploads or browser editing.
 GPU bulk buffers are available starting with Phase 7C. Only open trusted local scenes.
@@ -225,10 +225,17 @@ eight child classifications across threads. Fields under one million balls stay
 serial. Every leaf keeps its balls in ascending id order either way, so the
 density sums in the same order: an 87-million-ball field and an 8.7-million-ball
 one both produced byte-identical images against the serial build. On a 36-core
-Linux CPU the larger field built in 54.9 seconds against 375.5, and the same
-records split across six files in 44.5 against 207.8. Eight times finer jobs
+Linux CPU the larger field built in 53.0 seconds against 375.5, and the same
+records split across six files in 44.3 against 207.8. Eight times finer jobs
 returned 5 percent for 12 percent more peak RSS, so the depth stays at three.
 What remains is bandwidth into the ball records, not imbalance.
+
+The image and the build both take their worker count from workerCount() in
+geometry.hpp, which follows the host and honours ALAYA_THREADS. The image used
+to be capped at twelve threads. On a 36-core host that cap cost the hair field
+30.5 seconds of shading against 16.3, and 3.23 against 1.73 on the 8.7-million
+-ball one. Rows and jobs are handed out the same way at any count, so the
+images do not change.
 
 ## Phase 7C · Device octrees
 
