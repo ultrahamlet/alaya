@@ -449,6 +449,23 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
     else if (m == 11 && hit.index == sdfIndex)
       slot = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
 #endif
+    if (slot >= 0 && drl::bumpFor(slot)) {
+      drl::Context bumpContext{};
+      bumpContext.P[0]=bumpContext.Pg[0]=bumpContext.Po[0]=p.x;
+      bumpContext.P[1]=bumpContext.Pg[1]=bumpContext.Po[1]=p.y;
+      bumpContext.P[2]=bumpContext.Pg[2]=bumpContext.Po[2]=p.z;
+      bumpContext.N[0]=bumpContext.Ng[0]=n.x; bumpContext.I[0]=d.x; bumpContext.E[0]=cam.eye.x;
+      bumpContext.N[1]=bumpContext.Ng[1]=n.y; bumpContext.I[1]=d.y; bumpContext.E[1]=cam.eye.y;
+      bumpContext.N[2]=bumpContext.Ng[2]=n.z; bumpContext.I[2]=d.z; bumpContext.E[2]=cam.eye.z;
+      F axis = fabs(n.z) < .9f ? F{0,0,1} : F{0,1,0};
+      F tangentU=norm(cp(axis,n)), tangentV=norm(cp(n,tangentU));
+      // SDF and metaball hits do not carry mesh UVs. Use a stable world-space
+      // tangent projection so procedural bump patterns work on implicit forms.
+      bumpContext.u=bumpContext.s=dp(p,tangentU);
+      bumpContext.v=bumpContext.t=dp(p,tangentV);
+      drl::bump(slot,&bumpContext,tangentU,tangentV);
+      n=norm(F{bumpContext.N[0],bumpContext.N[1],bumpContext.N[2]});
+    }
     if (slot >= 0 && drl::shaderFor(slot) >= 0) {
       const drl::Shade sh = drl::shade(g, cam.eye, slot, p, n, d, a.base, hit.u, hit.v);
       result = result + energy * sh.direct;

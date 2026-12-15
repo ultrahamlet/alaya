@@ -9,15 +9,20 @@ struct CoreMaterial {
   double scale;
   int axes[3];
 };
+struct CoreBump { int slot; const char *shader; const CoreParam *params; int count; };
 #include "drcore.inc"
 
 using Entry = void (*)();
 struct Loaded {
   Entry init = nullptr, run = nullptr;
-  const CoreMaterial *material = nullptr;
+  const CoreParam *params = nullptr;
+  int count = 0;
   int index[DR_MAX_SURF_ARGS] = {};
+  double scale = 1.;
+  int axes[3] = {0, 1, 2};
 };
 static std::vector<Loaded> loadedShaders;   // by material slot
+static std::vector<Loaded> loadedBumps;
 
 struct HostState {
   DRSGV globals{};
@@ -27,6 +32,7 @@ struct HostState {
   HostState() {
     for (int i = 0; i < DR_MAX_SURF_ARGS; i++) args[i] = storage[i];
     globals.surfaceArgs = args;
+    globals.displacementArgs = args;
   }
 };
 static thread_local HostState host;
@@ -164,8 +170,10 @@ inline void load(const char *paths) {
     if (!core) throw runtime_error(dlerror());
     cores.push_back(core);
   }
-  for (const CoreMaterial &m : coreMaterials) {
-    const string name = m.shader;
+  auto loadEntry = [&](int slot, const char *shader, const CoreParam *params, int count,
+                       double scale, const int *axes,
+                       const char *expected, std::vector<Loaded> &destination) {
+    const string name = shader;
     Loaded entry;
     using Text = char *(*)();
     Text key = nullptr, symbols = nullptr, classes = nullptr;
@@ -180,15 +188,15 @@ inline void load(const char *paths) {
     }
     if (!entry.run || !entry.init || !key || !symbols || !classes)
       throw runtime_error("DR shader " + name + " is not in " + paths);
-    if (string(key()) != "surface") throw runtime_error("DR shader " + name + " is not a surface shader");
+    if (string(key()) != expected) throw runtime_error("DR shader " + name + " is not a " + expected + " shader");
     std::vector<string> names, types;
     std::istringstream symbolStream(symbols()), classStream(classes());
     for (string word; symbolStream >> word;) names.push_back(word);
     for (string word; classStream >> word;) types.push_back(word);
     if (names.size() != types.size() || names.size() > DR_MAX_SURF_ARGS)
       throw runtime_error("Invalid parameter metadata in DR shader " + name);
-    for (int i = 0; i < m.count; i++) {
-      const CoreParam &param = m.params[i];
+    for (int i = 0; i < count; i++) {
+      const CoreParam &param = params[i];
       const auto found = std::find(names.begin(), names.end(), param.name);
       if (found == names.end()) {
         string known;
@@ -200,11 +208,16 @@ inline void load(const char *paths) {
         throw runtime_error("Wrong value for parameter " + string(param.name) + " of DR shader " + name);
       entry.index[i] = int(found - names.begin());
     }
-    entry.material = &m;
-    if (loadedShaders.size() <= size_t(m.slot)) loadedShaders.resize(m.slot + 1);
-    loadedShaders[m.slot] = entry;
+    entry.params=params; entry.count=count; entry.scale=scale;
+    if (axes) for (int k=0;k<3;k++) entry.axes[k]=axes[k];
+    if (destination.size() <= size_t(slot)) destination.resize(slot + 1);
+    destination[slot] = entry;
     cerr << "DR " << name << " loaded\n";
-  }
+  };
+  for (const CoreMaterial &m : coreMaterials)
+    if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, m.scale, m.axes, "surface", loadedShaders);
+  for (const CoreBump &m : coreBumps)
+    if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, 1., nullptr, "bump", loadedBumps);
 }
 
 inline int shaderFor(int slot) {
@@ -223,12 +236,34 @@ inline void run(int slot, Context *c) {
   DRSGV *previous = sqm_dr_sgv_get();
   sqm_dr_sgv_set(&g);
   entry.init();
-  const CoreMaterial &m = *entry.material;
-  for (int i = 0; i < m.count; i++)
-    for (int k = 0; k < m.params[i].size; k++) h.args[entry.index[i]][k] = m.params[i].value[k];
+  for (int i = 0; i < entry.count; i++)
+    for (int k = 0; k < entry.params[i].size; k++) h.args[entry.index[i]][k] = entry.params[i].value[k];
   const double q[3] = {g.Pg[0], g.Pg[1], g.Pg[2]};
-  for (int k = 0; k < 3; k++) g.Pg[k] = q[m.axes[k]] * m.scale;
+  for (int k=0;k<3;k++) g.Pg[k] = q[entry.axes[k]] * entry.scale;
   entry.run();
   sqm_dr_sgv_set(previous);
   for (int k = 0; k < 3; k++) c->Ci[k] = Float(g.Ci[k]);
+}
+
+inline bool bumpFor(int slot) { return slot>=0 && size_t(slot)<loadedBumps.size() && loadedBumps[slot].run; }
+
+inline bool bump(int slot, Context *c, F tangentU, F tangentV) {
+  if (slot < 0 || size_t(slot) >= loadedBumps.size() || !loadedBumps[slot].run) return false;
+  const Loaded &entry=loadedBumps[slot];
+  HostState &h=host; DRSGV &g=h.globals; h.context=c;
+  for(int i=0;i<DR_MAX_SURF_ARGS;i++) {
+    h.storage[i][0]=h.storage[i][1]=h.storage[i][2]=h.storage[i][3]=0;
+  }
+  give(g.P,c->P); give(g.Pg,c->Pg); give(g.Po,c->Po); give(g.N,c->N); give(g.Ng,c->Ng);
+  give(g.I,c->I); give(g.E,c->E);
+  give(g.Cs,c->Cs); give(g.Os,c->Os); give(g.Ci,c->Ci); give(g.Oi,c->Oi);
+  g.displacementArgs=h.args; g.surfaceArgs=h.args; g.pi=3.141592653589793; g.ncomps=3; g.enter=1; g.alpha=1;
+  const Float tu[3]={tangentU.x,tangentU.y,tangentU.z}, tv[3]={tangentV.x,tangentV.y,tangentV.z};
+  give(g.dPdu,tu); give(g.dPdv,tv); g.u=c->u; g.v=c->v; g.s=c->s; g.t=c->t; g.ncomps=3; g.enter=1;
+  for(int i=0;i<entry.count;i++)
+    for(int k=0;k<entry.params[i].size;k++) h.args[entry.index[i]][k]=entry.params[i].value[k];
+  DRSGV *previous=sqm_dr_sgv_get(); sqm_dr_sgv_set(&g); entry.init(); entry.run();
+  sqm_dr_sgv_set(previous);
+  for (int k=0;k<3;k++) c->N[k]=Float(g.N[k]);
+  return true;
 }

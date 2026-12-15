@@ -17,6 +17,21 @@ python3 test_dr.py
 model.py はデモの .alaya と、assets の OBJ を再生成します。材質ごとのシェーダー指定も
 model.py にあります。ワールド座標の模様なので、オブジェクトを動かすとずれます。
 
+## メタボール / SDF のバンプシェーダー
+
+材質に `(bump (shader "dimpled") ...)` を指定すると、`dr_sbcl` の `:bump` シェーダーで
+ヒット法線を変更します。SDF とメタボールにはメッシュUVがないため、位置を法線接線面へ
+投影したワールド座標を `s/t` として使います。オブジェクト変形に追従するUVではなく、
+現時点ではCPUレンダリング経路のみ対応します。
+
+```lisp
+(material "bark" (color .58 .32 .13) (roughness .78) (metallic 0)
+  (bump (shader "dimpled") (param s-frequency 3) (param t-frequency 3)))
+```
+
+`shader` に `.lisp` ファイルを指定する場合は、そのファイルをシーンからの相対パスで指定できます。
+表面シェーダーとバンプシェーダーは同じ材質に併用できます。
+
 ## ボリュームシェーダー (雲、煙、炎)
 
 デフォルトはCPUです。`./alaya clouds` の DR ボリュームは、ビルド済みのコアを読み込みます。

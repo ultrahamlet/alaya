@@ -116,6 +116,7 @@ class Graph:
     ior: dict=field(default_factory=dict)  # glass materials only
     shaders: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
     aspect: float=None  # width / height; None keeps the renderer's 3:4
+    bumps: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
 
     def flatten(self):
         def visit(name,parent,active):
@@ -158,7 +159,7 @@ class Graph:
 
 
 def read_graph(root,path):
-    mats,lights,nodes,ior,shaders={},{},{},{},{}
+    mats,lights,nodes,ior,shaders,bumps={},{},{},{},{},{}
     aspect=None
     cam=cfg=None
     for kind,*parts in root[2:]:
@@ -184,7 +185,7 @@ def read_graph(root,path):
         if not isinstance(name,str) or not name or name in mats or name in lights or name in nodes:
             raise ValueError('invalid or duplicate name')
         if kind=='material':
-            p=prop(items,'color roughness metallic','ior shader')
+            p=prop(items,'color roughness metallic','ior shader bump')
             c,r,m=xyz(p['color']),scalar(p['roughness']),scalar(p['metallic'])
             if min(c)<0 or not 0.02<=r<=1 or not 0<=m<=1:
                 raise ValueError('invalid material')
@@ -198,6 +199,20 @@ def read_graph(root,path):
                 if source.endswith('.lisp'): source=(path.parent/source).resolve()
                 shaders[name]=(source,
                                [(k,[float(x) for x in v]) for k,*v in params])
+            if 'bump' in p:
+                bump_items=p['bump']
+                source_item=next((item for item in bump_items if item[0]=='shader'),None)
+                if not source_item or len(source_item)<2:
+                    raise ValueError('bump needs (shader NAME)')
+                source=source_item[1]
+                if not isinstance(source,str) or not re.fullmatch(r'[A-Za-z0-9_./-]+',source):
+                    raise ValueError('invalid bump shader name')
+                if source.endswith('.lisp'): source=(path.parent/source).resolve()
+                params=[]
+                for item in bump_items:
+                    if item[0]=='param' and len(item)>=3:
+                        params.append((item[1],[float(x) for x in item[2:]]))
+                bumps[name]=(source,params)
             if 'ior' in p:
                 ior[name]=scalar(p['ior'])
                 if not 0.2<=ior[name]<=4: raise ValueError('ior must be in [0.2, 4]')
@@ -237,7 +252,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -260,7 +275,12 @@ def write_graph(g,path):
             source,params=g.shaders[name]
             values=''.join(f' ({k} {v(x)})' for k,x in params)
             glass=f' (shader {quote(os.path.relpath(source,path.parent) if isinstance(source,Path) else source)}{values})'
-        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass})')
+        bump=''
+        if name in g.bumps:
+            source,params=g.bumps[name]
+            values=''.join(f' (param {k} {v(x)})' for k,x in params)
+            bump=f' (bump (shader {quote(os.path.relpath(source,path.parent) if isinstance(source,Path) else source)}){values})'
+        lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass}{bump})')
     for name,(k,a,c,i) in g.lights.items():
         lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')
     for name,(kind,(pos,deg,s,mat,data)) in g.nodes.items():

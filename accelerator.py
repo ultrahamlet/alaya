@@ -91,7 +91,9 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     chosen=('metal' if sys.platform=='darwin' else 'cuda') if requested=='auto' else requested
     base=['c++','-std=c++17','-O3','-pthread','-I'+str(folder)]
     lisp=[]
-    shaded=bool(getattr(scene,'shaders',None))
+    shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None))
+    if getattr(scene,'bumps',None) and chosen!='cpu':
+        raise ValueError("DR bump shaders currently require the CPU backend")
     if shaded:
         if chosen not in ('cpu','cuda','metal','reference'):
             raise ValueError('DR shaders need the CPU, CUDA, Metal or reference backend')
