@@ -5,6 +5,10 @@ from scene_ir import read_scene,write_scene
 from graph import compile_graph
 from sdf_render import output,generate,vec,num
 
+def near(a,b,tol=1):
+    """Same size and no byte further apart than tol."""
+    return len(a)==len(b) and all(abs(x-y)<=tol for x,y in zip(a,b))
+
 def main():
     with tempfile.TemporaryDirectory(dir='build') as d:
         p=Path(d)
@@ -27,8 +31,11 @@ def main():
             assert draw(body)==ref,fmt
         raw.write_bytes(struct.pack('<9f',0,0,3,2,1,1,0,0,90))
         rot=draw(body)
-        assert rot!=ref
-        assert rot==draw('(blob (iso 1)(ball (pos 0 0 3)(scale 1 2 1)(weight 6)))')
+        assert not near(rot,ref)
+        # Turning (2,1,1) a quarter turn about z is an axis swap, but not bit for
+        # bit: cosf of 90 degrees is about -4.4e-8, so a pixel can land on the
+        # other side of a rounding step. Two bytes of 20736 move by one level.
+        assert near(rot,draw('(blob (iso 1)(ball (pos 0 0 3)(scale 1 2 1)(weight 6)))'))
         # Exercise invalid inputs against the very same compiled binary.
         src.write_text(head+'(object "a" (material "aqua") '+body+'))')
         code,paths=compile_graph(read_scene(src),generate,vec,num)
