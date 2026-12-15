@@ -157,7 +157,7 @@ Local CLI, Alaya scene v0.3. Use a material and a single field per object.
 
 Paths are relative to the scene. The renderer reads a headerless little-endian float32
 stream at runtime. Record count is inferred from file size. Each file must have
-1 to 16,000,000 complete records. This guard is not a tested capacity.
+1 to 200,000,000 complete records. This guard is not a tested capacity.
 Coordinates use the scene's Z-up space. Scale components must be positive and all
 values finite. Each bulk is an independent Wyvill field at iso 1.
 
@@ -170,7 +170,18 @@ values finite. Each bulk is an independent Wyvill field at iso 1.
 Default weight 2. Record weight overrides it in xyzsw. SQM threshold is a
 superquadric ratio, not the Alaya iso level. It cancels for quadratic axes.
 Threshold and group are retained on round trip. Separate objects never fuse,
-even with equal group numbers. No deform, full SSQ import, MCP file uploads or browser editing.
+even with equal group numbers.
+
+One field of 87,158,171 records loads and renders. On a 36-core Linux CPU at
+760 x 800, 48 spp and depth 2, that hair field took 375.5 seconds to build and
+30.0 seconds to shade as a single object, against 207.8 and 80.6 seconds when
+the same records were split across six files. Shading is 2.7 times faster
+because each ray walks one octree instead of six, while the extra depth the
+merged field asks for costs build time, which is still single threaded.
+Splitting wins at this sampling rate and merging wins above roughly 3.3 times
+the samples. Peak RSS was 25.7 GB merged and 20.8 GB split. The two images
+differ only inside the hair, where strands a file boundary had kept apart now
+fuse. No deform, full SSQ import, MCP file uploads or browser editing.
 GPU bulk buffers are available starting with Phase 7C. Only open trusted local scenes.
 
 Run from the project root.

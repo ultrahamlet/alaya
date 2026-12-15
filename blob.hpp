@@ -220,12 +220,12 @@ inline vector<Ball> readBulk(const char* file,int width,float weight){
   ifstream input(file,ios::binary|ios::ate);
   if(!input) throw runtime_error(string("cannot open blob-bulk: ")+file);
   streamoff size=input.tellg(), stride=width*4;
-  if(size<=0 || size%stride || size/stride>16000000)
-    throw runtime_error("invalid blob-bulk size (1 to 16000000 complete records)");
+  if(size<=0 || size%stride || size/stride>200000000)
+    throw runtime_error("invalid blob-bulk size (1 to 200000000 complete records)");
   input.seekg(0);
   vector<Ball> data;
   data.reserve(size/stride);
-  for(int i=0;i<size/stride;++i){
+  for(long long i=0,records=size/stride;i<records;++i){
     float f[9];
     if(!input.read(reinterpret_cast<char*>(f),stride)) throw runtime_error("short blob-bulk read");
     for(int j=0;j<width;++j)
