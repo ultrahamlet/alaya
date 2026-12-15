@@ -10,6 +10,7 @@ struct CoreMaterial {
   int axes[3];
 };
 struct CoreBump { int slot; const char *shader; const CoreParam *params; int count; };
+struct CoreDisplacement { int slot; const char *shader; const CoreParam *params; int count; double amplitude, lipschitz; };
 #include "drcore.inc"
 
 using Entry = void (*)();
@@ -21,13 +22,30 @@ struct Loaded {
   double scale = 1.;
   int axes[3] = {0, 1, 2};
 };
+using DisplacementFn = double (*)(const double *, double **);
+struct LoadedDisplacement {
+  Entry init = nullptr;
+  DisplacementFn eval = nullptr;
+  const CoreParam *params = nullptr;
+  int count = 0;
+  int index[DR_MAX_SURF_ARGS] = {};
+  double amplitude = 0, lipschitz = 0;
+};
+struct DisplacementStorage {
+  double values[DR_MAX_SURF_ARGS][4]{};
+  double *args[DR_MAX_SURF_ARGS]{};
+  bool initialized=false;
+  DisplacementStorage(){for(int i=0;i<DR_MAX_SURF_ARGS;i++) args[i]=values[i];}
+};
 static std::vector<Loaded> loadedShaders;   // by material slot
 static std::vector<Loaded> loadedBumps;
+static std::vector<LoadedDisplacement> loadedDisplacements;
 
 struct HostState {
   DRSGV globals{};
   double storage[DR_MAX_SURF_ARGS][4]{};
   double *args[DR_MAX_SURF_ARGS]{};
+  std::vector<DisplacementStorage> displacementStorage;
   Context *context = nullptr;
   HostState() {
     for (int i = 0; i < DR_MAX_SURF_ARGS; i++) args[i] = storage[i];
@@ -218,6 +236,44 @@ inline void load(const char *paths) {
     if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, m.scale, m.axes, "surface", loadedShaders);
   for (const CoreBump &m : coreBumps)
     if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, 1., nullptr, "bump", loadedBumps);
+  for (const CoreDisplacement &m : coreDisplacements) {
+    if (m.slot < 0) continue;
+    const string name=m.shader;
+    LoadedDisplacement entry;
+    using Text=char *(*)();
+    Text key=nullptr,symbols=nullptr,classes=nullptr;
+    for(void *core:cores){
+      entry.eval=DisplacementFn(dlsym(core,("_dispfield_"+name).c_str()));
+      if(!entry.eval) continue;
+      entry.init=Entry(dlsym(core,("_init_"+name).c_str()));
+      key=Text(dlsym(core,("_key_"+name).c_str()));
+      symbols=Text(dlsym(core,("_sym_"+name).c_str()));
+      classes=Text(dlsym(core,("_cls_"+name).c_str()));
+      break;
+    }
+    if(!entry.eval||!entry.init||!key||!symbols||!classes)
+      throw runtime_error("DR displacement shader "+name+" is not in "+paths);
+    if(string(key())!="displacement") throw runtime_error("DR shader "+name+" is not a displacement shader");
+    std::vector<string> names,types;
+    std::istringstream symbolStream(symbols()),classStream(classes());
+    for(string word;symbolStream>>word;) names.push_back(word);
+    for(string word;classStream>>word;) types.push_back(word);
+    if(names.size()!=types.size()||names.size()>DR_MAX_SURF_ARGS)
+      throw runtime_error("Invalid parameter metadata in DR displacement shader "+name);
+    for(int i=0;i<m.count;i++){
+      const CoreParam &param=m.params[i];
+      const auto found=std::find(names.begin(),names.end(),param.name);
+      if(found==names.end()) throw runtime_error("DR shader "+name+" has no parameter "+param.name);
+      const string &type=types[found-names.begin()];
+      if(type=="s"||param.size!=(type=="f"?1:3))
+        throw runtime_error("Wrong value for parameter "+string(param.name)+" of DR shader "+name);
+      entry.index[i]=int(found-names.begin());
+    }
+    entry.params=m.params; entry.count=m.count; entry.amplitude=m.amplitude; entry.lipschitz=m.lipschitz;
+    if(loadedDisplacements.size()<=size_t(m.slot)) loadedDisplacements.resize(m.slot+1);
+    loadedDisplacements[m.slot]=entry;
+    cerr<<"DR displacement "<<name<<" loaded\n";
+  }
 }
 
 inline int shaderFor(int slot) {
@@ -246,6 +302,40 @@ inline void run(int slot, Context *c) {
 }
 
 inline bool bumpFor(int slot) { return slot>=0 && size_t(slot)<loadedBumps.size() && loadedBumps[slot].run; }
+
+inline float displacementAmplitude(int slot) {
+  return slot>=0 && size_t(slot)<loadedDisplacements.size() && loadedDisplacements[slot].eval
+       ? float(loadedDisplacements[slot].amplitude) : 0.f;
+}
+inline float displacementStepScale(int slot) {
+  return slot>=0 && size_t(slot)<loadedDisplacements.size() && loadedDisplacements[slot].eval
+       ? 1.f+float(loadedDisplacements[slot].amplitude*loadedDisplacements[slot].lipschitz) : 1.f;
+}
+inline float displacement(int slot,F p) {
+  if(slot<0||size_t(slot)>=loadedDisplacements.size()||!loadedDisplacements[slot].eval) return 0.f;
+  const LoadedDisplacement &entry=loadedDisplacements[slot];
+  HostState &h=host; DRSGV &g=h.globals;
+  Context local{}; h.context=&local;
+  if(h.displacementStorage.size()<=size_t(slot)){
+    h.displacementStorage.resize(slot+1);
+    for(auto &state:h.displacementStorage)
+      for(int k=0;k<DR_MAX_SURF_ARGS;k++) state.args[k]=state.values[k];
+  }
+  DisplacementStorage &storage=h.displacementStorage[slot];
+  g.displacementArgs=storage.args; g.surfaceArgs=storage.args;
+  g.P[0]=p.x; g.P[1]=p.y; g.P[2]=p.z;
+  g.dispOut=0; g.pi=3.141592653589793; g.ncomps=3; g.enter=1;
+  DRSGV *previous=sqm_dr_sgv_get();
+  if(!storage.initialized){
+    sqm_dr_sgv_set(&g); entry.init(); sqm_dr_sgv_set(previous);
+    storage.initialized=true;
+  }
+  for(int i=0;i<entry.count;i++)
+    for(int k=0;k<entry.params[i].size;k++) storage.args[entry.index[i]][k]=entry.params[i].value[k];
+  const double point[3]={p.x,p.y,p.z};
+  const double value=entry.eval(point,storage.args);
+  return float(std::clamp(value,-1.,1.)*entry.amplitude);
+}
 
 inline bool bump(int slot, Context *c, F tangentU, F tangentV) {
   if (slot < 0 || size_t(slot) >= loadedBumps.size() || !loadedBumps[slot].run) return false;

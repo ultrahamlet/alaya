@@ -69,6 +69,13 @@ struct Hit {
   float dist;
   float u, v;     // barycentric weights of e and f at the hit point
 };
+#if defined(ALAYA_LISP_CORE)
+namespace drl {
+float displacement(int slot,F p);
+float displacementAmplitude(int slot);
+float displacementStepScale(int slot);
+}
+#endif
 #ifdef ALAYA_DEVICE
 #include "device.inc"
 #elif defined(ALAYA_SDF)
@@ -235,7 +242,7 @@ FN void addVolumeDirect(Scene g, F o, F n, F v, Mat a, float prob, F energy, F &
 FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, F &n) {
   int material;
   if (hit.index == sdfIndex) {
-    n = hit.v ? blobFields[int(hit.u)].normal(p) : fieldNormal(p,int(hit.u));
+    n = hit.v ? blobNormal(blobFields[int(hit.u)],p) : fieldNormal(p,int(hit.u));
     material = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
   } else {
     const Primitive t = g.t[hit.index];
@@ -311,7 +318,7 @@ FN F outwardNormal(Scene g, Hit hit, F p) {
   if (hit.index == 2147483647) return dNormal(g, int(hit.u), p);
 #else
   if (hit.index == sdfIndex)
-    return hit.v ? blobFields[int(hit.u)].normal(p) : fieldNormal(p, int(hit.u));
+    return hit.v ? blobNormal(blobFields[int(hit.u)],p) : fieldNormal(p, int(hit.u));
 #endif
   return norm(cp(g.t[hit.index].e, g.t[hit.index].f));
 }
@@ -375,7 +382,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
 #elif defined(ALAYA_SDF)
     if(hit.index==sdfIndex){
 #ifdef ALAYA_GRAPH
-      n=hit.v ? blobFields[int(hit.u)].normal(p) : fieldNormal(p,int(hit.u));
+      n=hit.v ? blobNormal(blobFields[int(hit.u)],p) : fieldNormal(p,int(hit.u));
 #else
       n=fieldNormal(p);
 #endif

@@ -55,11 +55,12 @@ struct BlobField {
   vector<int> pool;
   int maxDepth=6;
   double buildSeconds=0;
+  float displacementMargin=0;
   BlobIds members(const BlobCell &cell) const {
     return {pool.data()+cell.offset,cell.count};
   }
 
-  BlobField(Placement p,float level,vector<Ball> data):tr(p),iso(level),balls(std::move(data)){
+  BlobField(Placement p,float level,vector<Ball> data,float margin=0):tr(p),iso(level),balls(std::move(data)),displacementMargin(margin){
     auto begin=std::chrono::steady_clock::now();
     F lo=balls.front().center,hi=lo;
     vector<int> ids;
@@ -73,7 +74,7 @@ struct BlobField {
       ids.push_back(i);
     }
     F extent=hi-lo;
-    cells.push_back({(hi+lo)*.5f,.50001f*max({extent.x,extent.y,extent.z})});
+    cells.push_back({(hi+lo)*.5f,.50001f*max({extent.x,extent.y,extent.z})+margin});
     split(0,0,std::move(ids));
     pool.shrink_to_fit();
     cells.shrink_to_fit();
@@ -187,14 +188,19 @@ struct BlobField {
     return false;
   }
 
-  F normal(F p) const {
-    F q=tr.local(p),g{};
-    // Each leaf includes all supports touching it, including split planes.
+  int leafIndex(F q) const {
     int leaf=0;
     while(cells[leaf].first>=0){
       F mid=cells[leaf].center;
       leaf=cells[leaf].first+(q.x>=mid.x)+2*(q.y>=mid.y)+4*(q.z>=mid.z);
     }
+    return leaf;
+  }
+
+  F gradientLocal(F q) const {
+    F g{};
+    // Each leaf includes all supports touching it, including split planes.
+    int leaf=leafIndex(q);
     for(int id:members(cells[leaf])){
       const Ball &b=balls[id];
       F u=b.unit(q-b.center);
@@ -208,7 +214,20 @@ struct BlobField {
       if(b.rotated) grad=b.axisX*grad.x+b.axisY*grad.y+b.axisZ*grad.z;
       g=g+grad*(b.weight*(1-v)*(22-12*v)/9.f);
     }
-    return norm(tr.rotate(g));
+    return g;
+  }
+
+  float signedDistance(F p) const {
+    F q=tr.local(p);
+    int leaf=leafIndex(q);
+    float value=density(q,members(cells[leaf]));
+    F grad=gradientLocal(q);
+    float magnitude=sqrtf(dp(grad,grad));
+    return (iso-value)/max(magnitude,1e-8f);
+  }
+
+  F normal(F p) const {
+    return norm(tr.rotate(gradientLocal(tr.local(p))));
   }
 };
 
