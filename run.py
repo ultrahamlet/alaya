@@ -36,7 +36,9 @@ def renderer(backend):
     if backend not in ('cpu','metal','cuda'):
         raise ValueError('backend')
     exe=build/backend
-    files=['render.cpp','geometry.hpp','path.h','run.py']+{'cpu':[],'metal':['metal.mm'],'cuda':['cuda.cu']}[backend]
+    # Every header the renderer includes, not a hand-written few: a stale
+    # binary draws the previous code without saying so.
+    files=['render.cpp','run.py',*sorted(map(str,Path('.').glob('*.hpp'))),*sorted(map(str,Path('.').glob('*.h')))]+{'cpu':[],'metal':['metal.mm'],'cuda':['cuda.cu']}[backend]
     if not exe.exists() or any(Path(f).stat().st_mtime>exe.stat().st_mtime for f in files):
         args=[os.getenv('CXX','c++'),'-O3','-std=c++17','-pthread','render.cpp']
         if backend=='metal':
