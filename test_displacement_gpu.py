@@ -19,8 +19,14 @@ def cases():
                             blob, count=1, flags=re.S)
     if count != 1:
         raise ValueError("could not replace the metaball with a sphere")
+    # The same form placed by the object instead of by its balls.
+    placed = blob.replace('(object "metaball-form" (material "bark")',
+                          '(object "metaball-form" (material "bark") (offset .6 .3 .5) (rotate 0 25 40) (scale 1.2)')
+    if placed == blob:
+        raise ValueError("could not place the metaball")
     return {
         "metaball": blob,
+        "placed metaball": placed,
         "mirror metaball": blob.replace("(roughness .78) (metallic 0)",
                                         "(roughness .025) (metallic 1)"),
         "sdf sphere": sphere,

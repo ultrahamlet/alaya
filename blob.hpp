@@ -217,8 +217,8 @@ struct BlobField {
     return g;
   }
 
-  float signedDistance(F p) const {
-    F q=tr.local(p);
+  // q is already local, unlike the world point taken by normal().
+  float signedDistance(F q) const {
     int leaf=leafIndex(q);
     float value=density(q,members(cells[leaf]));
     F grad=gradientLocal(q);
