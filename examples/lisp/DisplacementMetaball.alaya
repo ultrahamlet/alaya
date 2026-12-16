@@ -1,6 +1,6 @@
 (scene (version 0.3)
   (camera (from 4 -8 3.5) (at 0 0 1.45) (up 0 0 1) (fov 38))
-  (render (height 320) (spp 16) (depth 2) (aspect 1.5))
+  (render (height 320) (spp 16) (depth 6) (aspect 1.5))
   (light "key" (direction -0.5 -0.8 -0.9) (color 1 .84 .67) (intensity 2.8))
   (light "fill" (direction .7 -.4 -.7) (color .49 .64 1) (intensity .72))
   (material "bark" (color .58 .32 .13) (roughness .78) (metallic 0) (displacement (shader "waterwave") (amplitude .3) (lipschitz 6.2) (param freq .9) (param phase 0) (param crest .35)))
