@@ -30,12 +30,18 @@ struct Bounds {
 // Scalar fields only: identical strides on C++, CUDA and Metal.
 struct DBall { F center,radii,exponent; float weight; F x,y,z; int rotated; };
 struct DCell { F center; float halfSize; int first,offset,count; };
+#ifdef ALAYA_WAVE_BATCH
+struct WaveFrame { float amp,lip,freq,phase,crest,angle,detail; };
+#endif
 struct Scene {
   DEV const Primitive *t;
   DEV const Bounds *b;
   DEV const DBall *balls;
   DEV const DCell *cells;
   DEV const int *ids;
+#ifdef ALAYA_WAVE_BATCH
+  WaveFrame wave;
+#endif
 #ifdef ALAYA_CLOUD_GRID_DEVICE
   DEV const float *cloudDensity, *cloudSunlight;
   F cloudTint;

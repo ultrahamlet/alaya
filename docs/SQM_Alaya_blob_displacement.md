@@ -111,6 +111,12 @@ stepLocal = max(0.0001, min(0.05, 0.25 / (1 + amplitude·lipschitz)))
 
 `verify_displacement.py` には標準・高周波・斜め入射のケースがある。ただし現行コードでは通常経路も参照経路も `scanDisplacedBlobUniform` を呼ぶため、この比較だけで二つの独立した交差アルゴリズムの正しさを証明するものではない。独立した確認材料は、修正前後での問題フレーム比較と、全ターンテーブルの目視である。一定刻みへの切替で、適応stepに比べて交差探索のコストが高くなった。
 
+### 4.1 CUDA実装メモ
+
+CUDAはデバイス側に `waterwave` の数式を実装し、材質slotの数値パラメーターを生成コードへ埋め込む。blobはGPU上で密度と勾配から距離近似を作り、SDFは既存の距離関数を使う。どちらも変位を含む有界区間を一定刻みで走査し、交差区間を22回の二分探索で詰める。法線は変位後の場を中心差分する。
+
+作業コピーで `BACKEND=reference ALAYA_DISPLACEMENT_REFERENCE=1` による共有デバイスコードの低解像度レンダーを行い、CPU画像との差は平均0.025/255、最大9/255（1 spp）だった。これはCUDA実機での検証ではない。223号機でCUDAコンパイルと画質・時間を確認する必要がある。一定刻み走査は高コストになり得るため、まず対象のメタボール動画をCUDAで測定する。
+
 ## 5. 解釈上の注意と制約
 
 - **SQM `deform` の `amp` とAlaya `amplitude` は同じ意味ではない。** SQMでは密度の加算量で、面移動量は概ね `amp·g/|∇ρ|`。Alayaでは距離近似から引くheightのスケール。
@@ -118,7 +124,7 @@ stepLocal = max(0.0001, min(0.05, 0.25 / (1 + amplitude·lipschitz)))
 - **高さ関数は有界で、Lipschitz上限を正しく申告する必要がある。** Alayaはシェーダー値を `[-1,1]` にclampし、`amplitude·lipschitz` を交差刻みの制限に使う。過小な上限や非常に高い周波数は交差の取りこぼしにつながり得る。
 - **現在の走査数には上限がある。** 1区間あたり最大32,768サンプル。大きなfieldや極端な高周波では、必要刻みを確保できない場合がある。
 - **`waterwave` は `[0,1]` の高さを返す。** Alayaが `[-1,1]` にclampした後に振幅を掛けるため、このシェーダーの変位は0〜`amplitude`の範囲で、ゼロ中心の正負変位ではない。正負対称の凹凸が必要ならshader側で高さを `2h−1` に写す。
-- **現状はCPU経路。** DRシェーダーのcallbackをCPU側の交差探索から呼ぶ実装であり、Metal/CUDAの同等実装はこの変更には含めていない。
+- **CUDAは限定対応。** GPU上で `waterwave` を評価し、blobと暗黙SDFの交差・法線に反映する。現段階では他の変位shaderは未対応で、明示エラーにする。Metalは引き続き未対応。
 - **SQM `blob-bulk` と同じ制約ではない。** Alayaのbulk blobは同じ `BlobField` に入るため同じ材質経路を利用できるが、ray interval scanのコストは残る。
 
 ## 6. 実装と確認箇所
@@ -130,6 +136,8 @@ stepLocal = max(0.0001, min(0.05, 0.25 / (1 + amplitude·lipschitz)))
 | `blob.hpp` | blob密度・勾配と `d₀=(ρiso−ρ)/|∇ρ|` |
 | `sdf.hpp` | SDF/blobの変位交差探索、二分探索、変位後の法線 |
 | `path.h` | displacement付きblobのray hit選択 |
+| `device_fields.h` | CUDA/共有デバイスのwaterwave評価、交差探索、法線 |
+| `accelerator.py` | CUDAではwaterwaveのみ許可し、シーン値をデバイスコードへ渡す |
 | `examples/lisp/DisplacementMetaball.alaya` | シーン例 |
 | `examples/lisp/render_displacement_turntable.py` | 交差判定確認用ターンテーブル |
 | `examples/lisp/render_displacement_wiggle.py` | shader parameterを動かすループアニメーション |

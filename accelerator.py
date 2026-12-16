@@ -31,6 +31,20 @@ def device_code(scene, generate, vec, num):
     # Host field.inc emits inline fields before file-backed fields.
     inline=0
     bulk=sum(isinstance(d,Blob) for _,_,d in entries)
+    displacement_by_slot={}
+    if graph:
+        import dr_lisp
+        for material,(spec,params,amplitude,lipschitz) in scene.displacements.items():
+            if dr_lisp.shader_name(spec)!='waterwave':
+                raise ValueError(f"CUDA displacement currently supports waterwave only; got {dr_lisp.shader_name(spec)}")
+            values={key.lower():list(value) for key,value in params}
+            def param(key,default):
+                value=values.get(key,[default])
+                if len(value)!=1: raise ValueError(f"CUDA waterwave displacement parameter {key} must be scalar")
+                return float(value[0])
+            displacement_by_slot[list(scene.materials).index(material)]=[
+                float(amplitude),float(lipschitz),param('freq',.9),param('phase',0.),
+                param('crest',0.),param('angle',0.),param('detail',.55)]
     for w,mat,data in entries:
         if isinstance(data,Path):
             continue
@@ -56,8 +70,9 @@ def device_code(scene, generate, vec, num):
             functions.append('FN float '+name+'(F w){'+body)
             dispatch.append(f'case {len(objects)}:return {name}(p);')
         rows=[vec(w.rot[j]) for j in range(3)]
+        disp=displacement_by_slot.get(slot,[0.]*7)
         objects.append([vec(w.offset),*rows,num(w.scale),num(w.scale*radius),str(slot),
-                        str(first),str(int(iso>0)),num(iso)])
+                        str(first),str(int(iso>0)),num(iso),*(num(v) for v in disp)])
     lines.extend([f'#define D_OBJECTS {len(objects)}',f'#define D_LIGHTS {len(lights)}'])
     for typ,table in [('Object',objects),('Light',lights),('Material',materials)]:
         lines.append(f'FN D{typ} d{typ}(int i){{switch(i){{')
@@ -93,8 +108,8 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
     lisp=[]
-    if getattr(scene,'displacements',None) and chosen!='cpu':
-        raise ValueError("DR displacement shaders currently require the CPU backend")
+    if getattr(scene,'displacements',None) and chosen not in ('cpu','cuda','reference'):
+        raise ValueError("DR displacement shaders currently support CPU and CUDA backends")
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None))
     if getattr(scene,'bumps',None) and chosen!='cpu':
         raise ValueError("DR bump shaders currently require the CPU backend")

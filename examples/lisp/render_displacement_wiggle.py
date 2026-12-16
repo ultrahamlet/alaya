@@ -31,9 +31,39 @@ def replace_displacement(text, amp, lipschitz, freq, phase, crest, angle):
 
 
 def main():
+    if os.getenv("BACKEND") == "cuda" and os.getenv("ALAYA_SINGLE_FRAME") != "1":
+        from wave_batch import render_loop
+        render_loop(ROOT, N, frames, encode)
+        return
+    single_frame()
+
+
+def single_frame():
     OUT.mkdir(parents=True, exist_ok=True)
     for stale in OUT.glob("frame-*.*"):
         stale.unlink()
+    env = dict(os.environ)
+    env.setdefault("BACKEND", "cpu")
+    env.pop("ALAYA_DISPLACEMENT_REFERENCE", None)
+
+    for i, scene_text, amp, freq in frames():
+        scene = OUT / f"frame-{i:04d}.alaya"
+        frame = OUT / f"frame-{i:04d}.ppm"
+        scene.write_text(scene_text)
+        proc = subprocess.run(
+            [str(ROOT / "alaya"), "sdf", str(scene), str(frame)],
+            cwd=ROOT, env=env, capture_output=True, text=True)
+        if proc.returncode:
+            raise RuntimeError(f"frame {i+1}/{N} failed:\n{proc.stderr[-2000:]}")
+        if i % 24 == 0 or i == N - 1:
+            print(f"frame {i+1}/{N}: t={i/RENDER_FPS:.2f}s, amplitude={amp:.2f}, "
+                  f"freq={freq:.2f}; {proc.stderr.strip().splitlines()[-2] if proc.stderr.strip() else 'rendered'}",
+                  flush=True)
+
+    encode(OUT, ROOT / "build")
+
+
+def frames():
     base = SCENE.read_text()
     base = base.replace(
         '(color .58 .32 .13) (roughness .78) (metallic 0)',
@@ -45,9 +75,6 @@ def main():
     target = tuple(map(float, match.group(2).split()))
     offset = tuple((eye[j] - target[j]) * CAMERA_PULLBACK for j in range(3))
     start_yaw = math.atan2(eye[1] - target[1], eye[0] - target[0])
-    env = dict(os.environ, BACKEND="cpu")
-    env.pop("ALAYA_DISPLACEMENT_REFERENCE", None)
-
     for i in range(N):
         # Include the endpoint so frame 119 matches frame 0 exactly.
         t = 0.0 if i == N - 1 else math.tau * i / (N - 1)
@@ -73,24 +100,15 @@ def main():
         scene_text = re.sub(
             r'\(render \(height \d+\) \(spp \d+\)',
             f"(render (height {HEIGHT}) (spp {SPP})", scene_text, count=1)
-        scene = OUT / f"frame-{i:04d}.alaya"
-        frame = OUT / f"frame-{i:04d}.ppm"
-        scene.write_text(scene_text)
-        proc = subprocess.run(
-            [str(ROOT / "alaya"), "sdf", str(scene), str(frame)],
-            cwd=ROOT, env=env, capture_output=True, text=True)
-        if proc.returncode:
-            raise RuntimeError(f"frame {i+1}/{N} failed:\n{proc.stderr[-2000:]}")
-        if i % 24 == 0 or i == N - 1:
-            print(f"frame {i+1}/{N}: t={i/RENDER_FPS:.2f}s, amplitude={amp:.2f}, "
-                  f"freq={freq:.2f}; {proc.stderr.strip().splitlines()[-2] if proc.stderr.strip() else 'rendered'}",
-                  flush=True)
+        yield i, scene_text, amp, freq
 
+
+def encode(OUT, destination):
     # Make the loop seam pixel-identical, including any stochastic render noise.
     (OUT / f"frame-{N-1:04d}.ppm").write_bytes(
         (OUT / "frame-0000.ppm").read_bytes())
 
-    intermediate = ROOT / "build/displacement-metaball-wiggle-intermediate.mp4"
+    intermediate = destination / "displacement-metaball-wiggle-intermediate.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-loglevel", "error", "-framerate", str(RENDER_FPS),
         "-i", str(OUT / "frame-%04d.ppm"), "-c:v", "libx264", "-crf", "18",
@@ -118,7 +136,7 @@ def main():
         raise RuntimeError(f"expected {10 * OUTPUT_FPS} encoded frames, got {len(final_frames)}")
     final_frames[-1].write_bytes(final_frames[0].read_bytes())
 
-    output = ROOT / "build/displacement-metaball-wiggle-10s.mp4"
+    output = destination / "displacement-metaball-wiggle-10s.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-loglevel", "error", "-framerate", str(OUTPUT_FPS),
         "-start_number", "1", "-i", str(sequence / "frame-%04d.ppm"),

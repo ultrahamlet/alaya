@@ -334,6 +334,9 @@ int main(int argc, char **argv) try {
          ,cloud::bakedTint()
 #endif
          );
+#ifdef ALAYA_WAVE_BATCH
+  return 0; // batch writer commits each completed frame separately
+#endif
 #else
   atomic<int> row{0};
   vector<thread> pool;

@@ -246,6 +246,11 @@ def header(scene, *, metal=False):
             lines.append("      }")
         lines.append(f"      shader{ids[file]}::shade(sgv);\n      break;\n    }}")
     lines.append("    default: break;\n  }\n}")
+    # Device surface runtime calls these unconditionally when ALAYA_LISP is
+    # enabled. Displacement-only scenes have no bump bindings, so provide the
+    # inert device implementation here (CPU bindings are supplied by dr_host).
+    lines += ["FN bool bumpFor(int) { return false; }",
+              "FN void bump(int, Context *, F, F) {}"]
     return "\n".join(lines)+"\n"
 
 
