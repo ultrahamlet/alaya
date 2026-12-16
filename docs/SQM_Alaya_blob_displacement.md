@@ -146,6 +146,20 @@ CPUとの画像比較は1フレームだけで、高い解像度の動画や大�
 
 始点での判定をなくし、その後の走査で符号の変化か閾値を見るようにした。`depth` 不足による黒とは別の原因で、`depth` を上げて減らない黒はこちらを疑う。
 
+### 4.4 動画の一括描画
+
+`wave_batch.py` は最初に1回だけコンパイルし、カメラと波の値だけを替えて全フレームを続けて描く。`BACKEND=cuda` または `BACKEND=metal` で `render_displacement_wiggle.py` を実行すると使われる。出力先は `build/wave-<backend>/` の下。
+
+2026-12-16の実測（360×240、32 spp、depth 6、119フレーム）:
+
+| 処理 | Metal（MacBook Air） | CUDA（RTX 3080） |
+|---|---|---|
+| 描画プロセス | 26.1秒 | 16.2秒 |
+| 動画の書き出し | 2.0秒 | 7.0秒 |
+| コンパイルを含む全体 | 29.7秒 | 36.5秒 |
+
+一括描画と1枚ずつの描画の差は `python3 test_wave_batch.py metal`（または `cuda`、`reference`）で確かめる。3フレームの比較で、平均差の最大はMetalが0.032/255、CUDAが0.001/255、参照モードは完全一致だった。
+
 ## 5. 解釈上の注意と制約
 
 - **SQM `deform` の `amp` とAlaya `amplitude` は同じ意味ではない。** SQMでは密度の加算量で、面移動量は概ね `amp·g/|∇ρ|`。Alayaでは距離近似から引くheightのスケール。
@@ -170,6 +184,8 @@ CPUとの画像比較は1フレームだけで、高い解像度の動画や大�
 | `examples/lisp/DisplacementMetaball.alaya` | シーン例 |
 | `examples/lisp/render_displacement_turntable.py` | 交差判定確認用ターンテーブル |
 | `examples/lisp/render_displacement_wiggle.py` | shader parameterを動かすループアニメーション |
+| `examples/lisp/wave_batch.py`、`wave_batch.hpp` | CUDA/Metalの一括描画と、フレーム値の入力・PPM出力 |
+| `test_wave_batch.py` | 一括描画と1枚ずつの描画の比較 |
 | `verify_displacement.py` | 通常・高周波・斜め入射ケースの比較 |
 | `test_displacement_gpu.py` | CUDA/Metal/参照モードとCPUの画像比較 |
 
