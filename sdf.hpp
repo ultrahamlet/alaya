@@ -103,7 +103,6 @@ inline bool scanDisplacedBlobUniform(const BlobField &field,F localOrigin,F loca
   float stepLocal=max(.0001f,min(.05f,.25f/drl::displacementStepScale(slot)));
   int count=min(32768,max(1,int(ceilf((b-a)*speed/stepLocal))));
   float previousT=a,previous=blobDisplacedDistance(field,localOrigin+localDirection*a);
-  if(fabsf(previous)<.000075f){hit=a;return true;}
   for(int i=1;i<=count;i++){
     float t=a+(b-a)*(float(i)/count);
     float value=blobDisplacedDistance(field,localOrigin+localDirection*t);

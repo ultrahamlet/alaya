@@ -203,7 +203,7 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
         }
 #endif
         t=a;
-        float prevT=a,prev=dScan(g,w,o+d*a);bool found=fabs(prev)<.000075f;
+        float prevT=a,prev=dScan(g,w,o+d*a);bool found=false;
         for(int s=firstSample;s<=lastSample&&!found;s++){
           float curT=a+(b-a)*(float(s)/count);F p=o+d*curT;
           float val=dScan(g,w,p);
@@ -233,7 +233,7 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
         float stepLocal=fmax(.0001f,fmin(.05f,.25f/(1.f+w.dispAmp*w.dispLip)));
         int count=int(ceil((hi-lo)*speed/stepLocal));if(count<1)count=1;if(count>32768)count=32768;
         float prevT=lo;F p=o+d*lo;float prev=dDisplacedField(g,w,i,p);
-        found=fabs(prev)*w.scale<.000075f;
+        found=false;
         for(int s=1;s<=count&&!found;s++){
           float curT=lo+(hi-lo)*(float(s)/count);p=o+d*curT;
           float val=dDisplacedField(g,w,i,p);
