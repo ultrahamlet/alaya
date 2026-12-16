@@ -187,7 +187,7 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
         bool ok=dSlab(q.x,d.x,h,a,b)&&dSlab(q.y,d.y,h,a,b)&&dSlab(q.z,d.z,h,a,b);
         float speed=length3(d),stepLocal=fmax(.0001f,fmin(.05f,.25f/(1.f+w.dispAmp*w.dispLip)));
         if(!ok||speed<1e-20f)continue;
-        int count=int(ceilf((b-a)*speed/stepLocal));if(count<1)count=1;if(count>32768)count=32768;
+        int count=int(ceil((b-a)*speed/stepLocal));if(count<1)count=1;if(count>32768)count=32768;
         int firstSample=1,lastSample=count;
 #ifdef ALAYA_WAVE_BATCH
         // Outside the unpadded cube density and gradient vanish. Keep the
@@ -198,8 +198,8 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
           if(!dSlab(q.x,d.x,support,entry,exitT) ||
              !dSlab(q.y,d.y,support,entry,exitT) ||
              !dSlab(q.z,d.z,support,entry,exitT))continue;
-          firstSample=int(fmax(1.f,floorf((entry-a)/(b-a)*count)-1.f));
-          lastSample=int(fmin(float(count),ceilf((exitT-a)/(b-a)*count)+1.f));
+          firstSample=int(fmax(1.f,floor((entry-a)/(b-a)*count)-1.f));
+          lastSample=int(fmin(float(count),ceil((exitT-a)/(b-a)*count)+1.f));
         }
 #endif
         t=a;
@@ -231,7 +231,7 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
       if(w.dispAmp>0.f){
         float lo=t,hi=end, speed=length3(d);
         float stepLocal=fmax(.0001f,fmin(.05f,.25f/(1.f+w.dispAmp*w.dispLip)));
-        int count=int(ceilf((hi-lo)*speed/stepLocal));if(count<1)count=1;if(count>32768)count=32768;
+        int count=int(ceil((hi-lo)*speed/stepLocal));if(count<1)count=1;if(count>32768)count=32768;
         float prevT=lo;F p=o+d*lo;float prev=dDisplacedField(g,w,i,p);
         found=fabs(prev)*w.scale<.000075f;
         for(int s=1;s<=count&&!found;s++){
