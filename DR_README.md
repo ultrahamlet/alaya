@@ -45,10 +45,11 @@ model.py にあります。ワールド座標の模様なので、オブジェ�
 
 `amplitude`はローカル座標での最大変位幅、`lipschitz`はシェーダー出力の勾配上限です。
 変位値は `[-1, 1]` に制限し、これらを使ってレイマーチの歩幅を制限します。
-現段階の変位シェーダーはCPUバックエンドのみ対応しています。メタボールは変位面を
+CPUは任意の変位シェーダー、CUDAとMetalは `waterwave` だけに対応しています。メタボールは変位面を
 安定して拾うため、通常のレンダリングより処理時間が増えます。
-CPUでのメタボール例は `examples/lisp/DisplacementMetaball.alaya` です。
+メタボールの例は `examples/lisp/DisplacementMetaball.alaya` です。
 高速な交差判定と全域スキャン参照版の比較は `python3 verify_displacement.py` で実行できます。
+GPUとCPUの画像の比較は `python3 test_displacement_gpu.py metal` (または `cuda`、GPUなしなら `reference`) で実行できます。
 
 ## ボリュームシェーダー (雲、煙、炎)
 

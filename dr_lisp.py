@@ -250,7 +250,7 @@ def header(scene, *, metal=False):
     # enabled. Displacement-only scenes have no bump bindings, so provide the
     # inert device implementation here (CPU bindings are supplied by dr_host).
     lines += ["FN bool bumpFor(int) { return false; }",
-              "FN void bump(int, Context *, F, F) {}"]
+              "FN void bump(int, LOCAL Context *, F, F) {}"]
     return "\n".join(lines)+"\n"
 
 

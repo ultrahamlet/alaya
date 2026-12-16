@@ -135,7 +135,7 @@ CPUとの画像比較は1フレームだけで、高い解像度の動画や大�
 - **高さ関数は有界で、Lipschitz上限を正しく申告する必要がある。** Alayaはシェーダー値を `[-1,1]` にclampし、`amplitude·lipschitz` を交差刻みの制限に使う。過小な上限や非常に高い周波数は交差の取りこぼしにつながり得る。
 - **現在の走査数には上限がある。** 1区間あたり最大32,768サンプル。大きなfieldや極端な高周波では、必要刻みを確保できない場合がある。
 - **`waterwave` は `[0,1]` の高さを返す。** Alayaが `[-1,1]` にclampした後に振幅を掛けるため、このシェーダーの変位は0〜`amplitude`の範囲で、ゼロ中心の正負変位ではない。正負対称の凹凸が必要ならshader側で高さを `2h−1` に写す。
-- **CUDAは限定対応。** GPU上で `waterwave` を評価し、blobと暗黙SDFの交差・法線に反映する。現段階では他の変位shaderは未対応で、明示エラーにする。Metalは引き続き未対応。
+- **CUDAとMetalは限定対応。** GPU上で `waterwave` を評価し、blobと暗黙SDFの交差・法線に反映する。現段階では他の変位shaderは未対応で、明示エラーにする。Metalも同じ `device_fields.h` を使い、同じ範囲に対応する。動画の一括描画 `wave_batch.py` はCUDA専用。
 - **SQM `blob-bulk` と同じ制約ではない。** Alayaのbulk blobは同じ `BlobField` に入るため同じ材質経路を利用できるが、ray interval scanのコストは残る。
 
 ## 6. 実装と確認箇所
@@ -147,11 +147,12 @@ CPUとの画像比較は1フレームだけで、高い解像度の動画や大�
 | `blob.hpp` | blob密度・勾配と `d₀=(ρiso−ρ)/|∇ρ|` |
 | `sdf.hpp` | SDF/blobの変位交差探索、二分探索、変位後の法線 |
 | `path.h` | displacement付きblobのray hit選択 |
-| `device_fields.h` | CUDA/共有デバイスのwaterwave評価、交差探索、法線 |
-| `accelerator.py` | CUDAではwaterwaveのみ許可し、シーン値をデバイスコードへ渡す |
+| `device_fields.h` | CUDA/Metal共有のwaterwave評価、交差探索、法線 |
+| `accelerator.py` | CUDAとMetalではwaterwaveのみ許可し、シーン値をデバイスコードへ渡す |
 | `examples/lisp/DisplacementMetaball.alaya` | シーン例 |
 | `examples/lisp/render_displacement_turntable.py` | 交差判定確認用ターンテーブル |
 | `examples/lisp/render_displacement_wiggle.py` | shader parameterを動かすループアニメーション |
 | `verify_displacement.py` | 通常・高周波・斜め入射ケースの比較 |
+| `test_displacement_gpu.py` | CUDA/Metal/参照モードとCPUの画像比較 |
 
 SQM側の対応箇所は `~/sqm/dist/sdf.cpp`（SDF `displace`）、`~/sqm/dist/intersect.cpp`（blob `deform` と区間求根）、`~/sqm/dist/sexp_input.cpp`（DSL解析）、既存解説 `~/sqm/docs/変位_displace_vs_deform.md`。

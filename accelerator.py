@@ -36,11 +36,11 @@ def device_code(scene, generate, vec, num):
         import dr_lisp
         for material,(spec,params,amplitude,lipschitz) in scene.displacements.items():
             if dr_lisp.shader_name(spec)!='waterwave':
-                raise ValueError(f"CUDA displacement currently supports waterwave only; got {dr_lisp.shader_name(spec)}")
+                raise ValueError(f"GPU displacement currently supports waterwave only; got {dr_lisp.shader_name(spec)}")
             values={key.lower():list(value) for key,value in params}
             def param(key,default):
                 value=values.get(key,[default])
-                if len(value)!=1: raise ValueError(f"CUDA waterwave displacement parameter {key} must be scalar")
+                if len(value)!=1: raise ValueError(f"Waterwave displacement parameter {key} must be scalar")
                 return float(value[0])
             displacement_by_slot[list(scene.materials).index(material)]=[
                 float(amplitude),float(lipschitz),param('freq',.9),param('phase',0.),
@@ -108,8 +108,6 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
     lisp=[]
-    if getattr(scene,'displacements',None) and chosen not in ('cpu','cuda','reference'):
-        raise ValueError("DR displacement shaders currently support CPU and CUDA backends")
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None))
     if getattr(scene,'bumps',None) and chosen!='cpu':
         raise ValueError("DR bump shaders currently require the CPU backend")
