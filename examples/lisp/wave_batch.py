@@ -1,7 +1,8 @@
-"""Persistent CUDA rendering for the fixed-geometry waterwave turntable."""
+"""Render the waterwave loop in one GPU process: compile once, then draw every frame."""
 from dataclasses import replace
 import hashlib
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,25 +30,30 @@ def complete(file, width, height):
         return stream.read(len(header)) == header
 
 
-def render_loop(root, count, frames, encode):
+def render_loop(root, count, frames, encode, backend="cuda"):
     start = time.monotonic()
     sys.path.insert(0, str(root))
     from accelerator import check_cuda, device_code
     from graph import Blob, compile_graph
     from scene_ir import read_scene
     from sdf_render import generate, num, vec
+    if backend not in ("cuda", "metal", "reference"):
+        raise ValueError(f"Batch rendering needs cuda, metal or reference, got {backend}")
+    if backend == "metal" and sys.platform != "darwin":
+        raise RuntimeError("Metal requires macOS")
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg missing; install it before rendering")
     sources = [source for _, source, _, _ in frames()]
     if len(sources) != count or sources[-1] != sources[0]:
         raise ValueError("Expected matching endpoints")
     digest = hashlib.sha256("".join(sources).encode())
-    for name in ("path.h", "cuda.cu", "render.cpp", "device_fields.h", "accelerator.py",
+    for name in ("path.h", "cuda.cu", "metal.mm", "device_reference.cpp",
+                 "wave_batch.hpp", "geometry.hpp", "render.cpp", "device_fields.h", "accelerator.py",
                  "graph.py", "blob.hpp", "sdf.hpp", "sdf_render.py", "examples/lisp/wave_batch.py"):
         digest.update((root / name).read_bytes())
-    out = root / "build" / "wave-cuda" / digest.hexdigest()[:16]
+    out = root / "build" / f"wave-{backend}" / digest.hexdigest()[:16]
     out.mkdir(parents=True, exist_ok=True)
-    print("CUDA batch directory", out, flush=True)
+    print(backend, "batch directory", out, flush=True)
     jobs = []
     for i, source in enumerate(sources[:-1]):
         path = out / f"frame-{i:04d}.alaya"
@@ -68,7 +74,7 @@ def render_loop(root, count, frames, encode):
             jobs.append(" ".join(map(str, (i, *frame_data(scene)))))
     print(f"{len(jobs)} frames to render, {count-1-len(jobs)} reused, last frame copied", flush=True)
     if jobs:
-        for attempt in range(61):
+        for attempt in range(61) if backend == "cuda" else ():
             try:
                 check_cuda()
                 break
@@ -89,14 +95,22 @@ def render_loop(root, count, frames, encode):
             before = time.monotonic()
             subprocess.run(["c++", *flags, "-pthread", "-DGPU", "-DALAYA_SDF",
                             "-c", "render.cpp", "-o", obj], cwd=root, check=True)
-            subprocess.run(["nvcc", *flags, "-DALAYA_ACCEL", "-arch=native",
-                            "cuda.cu", obj, "-o", exe], cwd=root, check=True)
+            if backend == "cuda":
+                build = ["nvcc", *flags, "-DALAYA_ACCEL", "-arch=native", "cuda.cu", obj]
+            elif backend == "metal":
+                build = ["c++", *flags, "-DALAYA_ACCEL", "-fobjc-arc", "metal.mm", obj,
+                         "-framework", "Metal", "-framework", "Foundation"]
+            else:
+                build = ["c++", *flags, "device_reference.cpp", obj]
+            subprocess.run([*build, "-o", exe], cwd=root, check=True)
             ready = time.monotonic()
             print(f"Compile + link {ready-before:.3f}s", flush=True)
             args = [height, first.render.spp, 8, 8, 5.3, 18.6, first.render.depth, 0, 1, .85]
-            subprocess.run([exe, "-", "-", *map(str, args)], cwd=out, check=True,
+            subprocess.run([exe, "-", "-", *map(str, args)], cwd=root, check=True,
+                           env={**os.environ, "ALAYA_WAVE_OUT": str(out),
+                                "ALAYA_METAL_SCENE": str(folder / "device.inc")},
                            input="\n".join(jobs)+"\n", text=True)
-            print(f"CUDA process {time.monotonic()-ready:.3f}s", flush=True)
+            print(f"{backend} process {time.monotonic()-ready:.3f}s", flush=True)
     if not all(complete(out / f"frame-{i:04d}.ppm", width, height) for i in range(count-1)):
         raise RuntimeError("Incomplete batch; rerun to resume")
     rendered = time.monotonic()

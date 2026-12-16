@@ -5,6 +5,9 @@
 using namespace std;
 #define ALAYA_DEVICE 1
 #include "path.h"
+#ifdef ALAYA_WAVE_BATCH
+#include "wave_batch.hpp"
+#endif
 void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids
 #ifdef ALAYA_CLOUD_GRID_DEVICE
             ,const vector<float>& density,const vector<float>& sunlight,F tint
@@ -15,7 +18,17 @@ void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F
            ,density.data(),sunlight.data(),tint
 #endif
   };
+#ifdef ALAYA_WAVE_BATCH
+  WaveBatch batch;
+  while(batch.next(c,g.wave)){
+    batch.start();
+    fill(rgb.begin(),rgb.end(),F{0,0,0});
+#endif
   for(int start=0;start<c.spp;start+=4)
     for(int j=0;j<int(rgb.size());j++)
       rgb[j]=rgb[j]+renderPixel(g,c,j,start,min(c.spp,start+4));
+#ifdef ALAYA_WAVE_BATCH
+    batch.write(rgb,c);
+  }
+#endif
 }

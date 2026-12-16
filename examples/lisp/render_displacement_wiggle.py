@@ -31,9 +31,10 @@ def replace_displacement(text, amp, lipschitz, freq, phase, crest, angle):
 
 
 def main():
-    if os.getenv("BACKEND") == "cuda" and os.getenv("ALAYA_SINGLE_FRAME") != "1":
+    backend = os.getenv("BACKEND")
+    if backend in ("cuda", "metal") and os.getenv("ALAYA_SINGLE_FRAME") != "1":
         from wave_batch import render_loop
-        render_loop(ROOT, N, frames, encode)
+        render_loop(ROOT, N, frames, encode, backend)
         return
     single_frame()
 

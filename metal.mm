@@ -5,6 +5,9 @@
 #include <vector>
 using namespace std;
 #include "path.h"
+#ifdef ALAYA_WAVE_BATCH
+#include "wave_batch.hpp"
+#endif
 static NSString *metalSource() {
   NSError *err = nil;
   NSString *src = [NSString stringWithContentsOfFile:@"path.h"
@@ -42,6 +45,9 @@ static NSString *metalSource() {
   src = [@"#define ALAYA_CLOUDS 1\n#define ALAYA_CLOUD_GRID_DEVICE 1\n" stringByAppendingString:
       [src stringByReplacingOccurrencesOfString:@"#include \"cloud_volume.hpp\"" withString:cloud]];
 #endif
+#ifdef ALAYA_WAVE_BATCH
+  src = [@"#define ALAYA_WAVE_BATCH 1\n" stringByAppendingString:src];
+#endif
   return [src stringByAppendingString:
                  @"\nkernel void alaya(device const Primitive* t "
                  @"[[buffer(0)]],device const Bounds* b "
@@ -53,8 +59,18 @@ static NSString *metalSource() {
                  @"device const float* density [[buffer(8)]],device const float* sunlight [[buffer(9)]],"
                  @"constant F& tint [[buffer(10)]],"
 #endif
+#ifdef ALAYA_WAVE_BATCH
+                 @"constant WaveFrame& wave [[buffer(8)]],"
+#endif
                  @"uint j [[thread_position_in_grid]]){Camera "
-                 @"c=cam;if(j>=uint(c.w*c.h))return;Scene g={t,b,balls,cells,ids"
+                 @"c=cam;if(j>=uint(c.w*c.h))return;"
+#ifdef ALAYA_WAVE_BATCH
+                 @"WaveFrame w=wave;"
+#endif
+                 @"Scene g={t,b,balls,cells,ids"
+#ifdef ALAYA_WAVE_BATCH
+                 @",w"
+#endif
 #ifdef ALAYA_METAL_CLOUD
                  @",density,sunlight,tint"
 #endif
@@ -105,6 +121,12 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
         length:sunlight.size()*sizeof(float) options:MTLResourceStorageModeShared];
     if (!cloudDensity || !cloudSunlight) throw runtime_error("Metal cloud buffer allocation");
 #endif
+#ifdef ALAYA_WAVE_BATCH
+    WaveBatch batch;
+    WaveFrame wave;
+    while (batch.next(c, wave)) {
+      batch.start();
+#endif
     for (int k = 0; k < c.spp; k += 4)
       @autoreleasepool {
         id<MTLCommandBuffer> cb = [q commandBuffer];
@@ -123,6 +145,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
         [enc setBuffer:cloudSunlight offset:0 atIndex:9];
         [enc setBytes:&tint length:sizeof(tint) atIndex:10];
 #endif
+#ifdef ALAYA_WAVE_BATCH
+        [enc setBytes:&wave length:sizeof(wave) atIndex:8];
+#endif
         auto w = pipe.threadExecutionWidth;
         [enc dispatchThreadgroups:MTLSizeMake((rgb.size() + w - 1) / w, 1, 1)
             threadsPerThreadgroup:MTLSizeMake(w, 1, 1)];
@@ -133,5 +158,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
           throw runtime_error(cb.error.localizedDescription.UTF8String);
       }
     memcpy(rgb.data(), pixels.contents, rgb.size() * sizeof(F));
+#ifdef ALAYA_WAVE_BATCH
+      batch.write(rgb, c);
+    }
+#endif
   }
 }
