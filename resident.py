@@ -12,9 +12,10 @@ params={k:schema(k,v) for k,v in fields.items()}
 params['backend']=dict(type='string',enum=['cpu'],default='cpu')
 def tool(name,desc,props):
     return dict(name=name,description=desc,inputSchema=dict(type='object',properties=props,additionalProperties=False))
-tools=[tool('alaya_render','Render tower to PNG. Angles in degrees, span and targetZ in metres. depth controls indirect bounces.',params),
-       tool('alaya_rebuild','Regenerate tower with Sculta, replacing generated mesh, and render preview. curve scales the eave lift.',dict(curve=schema('curve',(1,.4,1.4)))),
-       tool('alaya_status','Report cached scene size and available build tools.',{})]
+tools=[tool('alaya_render','Render the sample Horyuji pagoda only, to PNG. For any other scene use alaya_scene_create and alaya_scene_render. Angles in degrees, span and targetZ in metres. depth controls indirect bounces.',params),
+       tool('alaya_rebuild','Regenerate the sample pagoda with Sculta, replacing generated mesh, and render preview. curve scales the eave lift.',dict(curve=schema('curve',(1,.4,1.4)))),
+       tool('alaya_status','Report usable backends, render limits, DR shader names by kind and build tools. Give shader for the parameters of one shader.',
+            dict(shader=dict(type='string',minLength=1,maxLength=80)))]
 import scene_tools
 tools.extend(scene_tools.TOOLS)
 def text(s):
@@ -22,7 +23,14 @@ def text(s):
 def call(name,args):
     import shutil
     if any(t["name"]==name for t in scene_tools.TOOLS):return scene_tools.call(name,args)
-    props=next(t['inputSchema']['properties'] for t in tools if t['name']==name)
+    schema_=next(t['inputSchema'] for t in tools if t['name']==name)
+    props=schema_['properties']
+    if name=='alaya_status':
+        scene_tools.validate(args,dict(schema_,required=[]))
+        info=scene_tools.status(args)
+        if 'shader' not in args:
+            info=dict(version='4.0.0-preview',objBytes=Path('build/tower.obj').stat().st_size if Path('build/tower.obj').exists() else 0,node=shutil.which('node'),nvcc=shutil.which('nvcc'),platform=sys.platform,**info)
+        return [text(json.dumps(info))]
     if not isinstance(args,dict) or set(args)-set(props): raise ValueError('unknown arguments')
     a={k:args.get(k,p['default']) for k,p in props.items()}
     for k,v in a.items():
@@ -31,8 +39,6 @@ def call(name,args):
             if v not in p['enum']: raise ValueError(k)
         elif type(v) not in (int,float) or not math.isfinite(v) or not p['minimum']<=v<=p['maximum'] or p['type']=='integer' and type(v)!=int:
             raise ValueError(k)
-    if name=='alaya_status':
-        return [text(json.dumps(dict(version='4.0.0-preview',objBytes=Path('build/tower.obj').stat().st_size if Path('build/tower.obj').exists() else 0,node=shutil.which('node'),nvcc=shutil.which('nvcc'),platform=sys.platform)))]
     rebuild=name=='alaya_rebuild'
     env=dict(os.environ,BACKEND=a.get('backend','cpu'),CURVE=str(a.get('curve',1)))
     cmd=['build','320','4'] if rebuild else ['cached']+[str(a[k]) for k in fields]

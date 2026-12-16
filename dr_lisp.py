@@ -3,6 +3,7 @@
 CPU: shader cores are loaded at run time (core_table, core_paths, build_core).
 CUDA and Metal: .lisp sources are translated to C and compiled in (header).
 """
+import json
 import math
 import os
 import re
@@ -87,6 +88,61 @@ def sqm_dist():
     return dist.resolve()
 
 
+def default_cores():
+    """Cores for bare shader names: DR_CORE, or the one built in dr_sbcl."""
+    listed = os.environ.get("DR_CORE")
+    if listed:
+        return [Path(p).expanduser() for p in listed.split(":") if p]
+    home = Path(os.environ.get("DR_HOME", Path.home()/"Projects/dr_sbcl")).expanduser()
+    return [home/"lib/shader.core"]
+
+
+# Runs in its own process, so a core rebuilt later is never read from a stale mapping.
+CATALOG = """
+import ctypes, json, re, subprocess, sys
+found = {}
+# A core links against its host's two globals. Only its metadata is read here.
+ctypes.CDLL(sys.argv[1], ctypes.RTLD_GLOBAL)
+for path in sys.argv[2:]:
+    flag = '-gU' if sys.platform == 'darwin' else '-D'
+    listing = subprocess.run(['nm', flag, path], capture_output=True, text=True, check=True).stdout
+    lib = ctypes.CDLL(path)
+    def text(symbol):
+        f = getattr(lib, symbol)
+        f.restype = ctypes.c_char_p
+        return f().decode()
+    for name in re.findall(r' T _?_key_(\\w+)$', listing, re.M):
+        if name not in found:
+            kinds = text('_cls_'+name).split()
+            found[name] = dict(kind=text('_key_'+name),
+                               params=dict(zip(text('_sym_'+name).lower().split(), kinds)))
+print(json.dumps(found))
+"""
+_catalog = {}
+
+
+def catalog():
+    """{shader name: {kind, params: {name: f, p, c or s}}} read from the default cores."""
+    cores = [p.resolve() for p in default_cores() if p.is_file()]
+    stamp = tuple((str(p), p.stat().st_mtime_ns) for p in cores)
+    if stamp not in _catalog:
+        found = {}
+        if cores:
+            with tempfile.TemporaryDirectory(prefix="drcat-") as tmp:
+                stub, lib = Path(tmp)/"stub.c", Path(tmp)/"stub.so"
+                stub.write_text('#include "dr_shader_tls.c"\nDRSTF stf;\n')
+                subprocess.run(["cc", "-std=c11", "-shared", "-fPIC", "-I"+str(sqm_dist()),
+                                str(stub), "-o", str(lib)], check=True)
+                run = subprocess.run([sys.executable, "-c", CATALOG, str(lib), *map(str, cores)],
+                                     capture_output=True, text=True, timeout=60)
+            if run.returncode:
+                raise ValueError("cannot read shader core: "+run.stderr[-300:])
+            found = json.loads(run.stdout)
+        _catalog.clear()
+        _catalog[stamp] = found
+    return _catalog[stamp]
+
+
 def core_paths(scene):
     """Cores to load, first match wins: next to a scene's .lisp, then DR_CORE or dr_sbcl's."""
     paths = []
@@ -102,12 +158,7 @@ def core_paths(scene):
             print(f"warning: {spec.name} is newer than {core.name}; rebuild it with ./alaya core {core} {spec}",
                   file=sys.stderr)
         paths.append(core)
-    listed = os.environ.get("DR_CORE")
-    if listed:
-        paths += [Path(p).expanduser() for p in listed.split(":") if p]
-    else:
-        home = Path(os.environ.get("DR_HOME", Path.home()/"Projects/dr_sbcl")).expanduser()
-        paths.append(home/"lib/shader.core")
+    paths += default_cores()
     found = []
     for path in paths:
         if path.is_file() and path.resolve() not in found:

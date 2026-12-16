@@ -1,4 +1,6 @@
-"""Local llama-server -> bounded JSON tool call -> Alaya MCP over stdio."""
+"""Local llama-server -> bounded JSON tool call -> Alaya MCP over stdio.
+
+A plain prompt renders the sample pagoda. --scene PROMPT builds and edits any scene."""
 import base64, fcntl, json, os, subprocess as sp, sys, time, threading, signal
 from pathlib import Path
 import urllib.request as url
@@ -154,4 +156,19 @@ def main(prompt):
         proc.stdin.close()
         try:proc.wait(timeout=5)
         except sp.TimeoutExpired:os.killpg(proc.pid,signal.SIGTERM)
-if __name__=='__main__':main(' '.join(sys.argv[1:]))
+def scene(prompt):
+    """Let the loaded model use the scene tools, and leave the ZIP in llamAmpere's share."""
+    from agent import run_agent
+    os.umask(0o077)
+    os.chdir(root)
+    if not prompt:sys.exit('--scene needs a prompt')
+    model=choose(api('models')['data'])
+    if not model:sys.exit('Select one loaded llamAmpere model on port 8080.')
+    share.mkdir(exist_ok=True,parents=True)
+    dest=share/('Alaya-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(os.getpid())+'.zip')
+    dest.write_bytes(Path(run_agent(prompt,model)['zip']).read_bytes())
+    print('Scene:',dest)
+
+if __name__=='__main__':
+    if sys.argv[1:2]==['--scene']:scene(' '.join(sys.argv[2:]))
+    else:main(' '.join(sys.argv[1:]))

@@ -5,6 +5,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -33,15 +34,50 @@ def enum(*values):
 def integer(a,b):
     return dict(type='integer',minimum=a,maximum=b)
 
+def backends():
+    """What this host can actually run. The service sets ALAYA_CPU_ONLY=1."""
+    if os.environ.get('ALAYA_CPU_ONLY')=='1':return ['cpu']
+    gpu='metal' if sys.platform=='darwin' else 'cuda' if shutil.which('nvcc') else None
+    return ['cpu',gpu,'auto'] if gpu else ['cpu']
+
+EXAMPLE="""(scene (version 0.3)
+ (camera (from 0 -8 4) (at 0 0 1) (up 0 0 1) (fov 35))
+ (render (height 480) (spp 16) (depth 3) (aspect 1.5))
+ (light "sun" (direction 1 1 -2) (color 1 .95 .9) (intensity 2))
+ (light "lamp" (position 2 -3 4) (color 1 .8 .6) (intensity 20))
+ (material "wood" (color .9 .9 .9) (roughness .5) (metallic 0) (shader "wood" (ring-scale 14)))
+ (material "glass" (color .9 1 1) (roughness .1) (metallic 0) (ior 1.5))
+ (material "water" (color .1 .4 .6) (roughness .2) (metallic 0)
+  (displacement (shader "waterwave") (amplitude .035) (lipschitz 6.2) (param freq .9)))
+ (object "base" (material "wood") (radius 4) (sdf (box (half 2 .2 2))))
+ (object "ball" (material "glass") (offset -1 0 1) (radius 1) (sdf (sphere (radius .7))))
+ (object "blob" (material "water")
+  (blob (iso 1) (ball (pos 1 0 1) (scale 1 1 1) (weight 3)) (ball (pos 1 0 1.6) (scale .8 .8 .8) (weight 3))))
+ (instance "ball2" (source "ball") (offset 0 -1 .8) (scale .5))
+ (group "pair" (children "ball" "ball2") (rotate 0 0 20)))"""
+SYNTAX="""World is Z-up; scale is uniform; rotate is XYZ degrees. Every name is unique. Fields by kind:
+material: color, roughness .02-1, metallic 0-1; optional ior (glass, not with shader), shader, bump (SDF and blob only), displacement (SDF and blob only). Shaders are DR names listed by alaya_status; .lisp files are not accepted. shader arguments are (name value); bump and displacement use (param name value). Surface shaders also take (space-scale s).
+light: direction (travel direction) or position, color, intensity. render: height spp depth, optional aspect (width/height .25-4, default .75).
+object: one of sdf (optional bounding radius, default 9), blob or mesh; sdf and blob need a material. New meshes come from alaya_solid.
+sdf: sphere (radius r); box (half x y z); ellipsoid (radii x y z); torus (major R) (minor r); capsule (a x y z) (b x y z) (radius r); plane (normal x y z) (distance d); all but capsule and plane take (center x y z). Two children: union, intersection, subtract, smooth-union (k r), smooth-subtract (k r). One child: translate (t x y z), rotate (deg x y z), scale (s k), mirror (normal x y z). SDF local axes are Y-up: local (x,y,z) becomes (-x,-z,y).
+blob: metaballs that fuse within one object. ball scale is the influence radius, larger than the visible surface; optional (super x y z) exponents 2-16.
+Example:
+"""+EXAMPLE
 EDIT=dict(type='object',properties=dict(target=NAME,field=NAME,
-          values=dict(type='array',minItems=1,maxItems=3,items=dict(type='number'))),
-          required=['target','field','values'],additionalProperties=False)
+          values=dict(type='array',minItems=1,maxItems=3,items=dict(type='number')),
+          expression=dict(type='string',minLength=3,maxLength=32768),
+          remove=dict(type='boolean')),
+          required=['target','field'],additionalProperties=False)
 TOOLS=[
- spec('scene_create','Start from Radio, Fusion or Studio, or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID.',template=enum('Radio','Fusion','Studio'),source=SOURCE),
- spec('scene_read','Read editable scene source and object names. To recover earlier IDs omit id for a recent list.',id=ID),
- spec('scene_edit','Fork id. Send changes [{target,field,values}] or full replacement source. Targets are object/group/material/light names or camera/render. Fields include offset, rotate, scale, color, roughness, metallic, from, at, fov, intensity. Use returned id.', ['id'],id=ID,source=SOURCE,changes=dict(type='array',items=EDIT,minItems=1,maxItems=40)),
+ spec('scene_create','Start from Radio, Fusion or Studio, or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID. Not available through MCP: clouds, smoke and fire volumes, blob-bulk files, animation.\n'+SYNTAX,template=enum('Radio','Fusion','Studio'),source=SOURCE),
+ spec('scene_read','Read editable scene source with object, material and light names. To recover earlier IDs omit id for a recent list.',id=ID),
+ spec('scene_edit','Fork id. Send changes or full replacement source. Use the returned id. Each change names a target (object, instance, group, material or light name, or camera or render), a field, and exactly one of: values (1-3 numbers), expression (the whole field in scene syntax) or remove=true (optional fields). '
+  'Number fields: camera from at up fov; render height spp depth aspect; light position direction color intensity; material color roughness metallic ior; object, instance and group offset rotate scale; sdf object radius. '
+  'Expression fields: material shader bump displacement; object sdf blob material; instance source material; group children. '
+  'Example: {"target":"enamel","field":"shader","expression":"(shader \\"wood\\" (ring-scale 14))"}. Syntax is in alaya_scene_create. To add or delete an object, light or material send source.', ['id'],id=ID,source=SOURCE,changes=dict(type='array',items=EDIT,minItems=1,maxItems=40)),
  spec('solid','Fork id. Add or replace one named mesh using Sculta-Pipe, e.g. part = box(2,1,1) | bevel(vertical,0.1,segs=3). Existing mesh available as load("input.obj",yup=false). New objects start at the origin.', ['id','name','code'],id=ID,name=NAME,code=dict(type='string',minLength=1,maxLength=8192),material=NAME),
- spec('scene_render','Render id using Alaya. Returns PNG, actual backend and image statistics. Defaults to a CPU preview; optionally compare against a previous render ID.', ['id'],id=ID,height=integer(64,1280),spp=integer(1,96),depth=integer(0,6),backend=enum('cpu','cuda','metal','auto'),compare=ID),
+ spec('scene_render','Render id using Alaya. Returns PNG, actual backend and image statistics. height, spp and depth default to 320, 4 and 2; the render values stored in the scene are not used here, except aspect. Optionally compare against a previous render ID of the same size. '
+  +('This server renders on the CPU only.' if backends()==['cpu'] else 'Defaults to CPU. GPU supports waterwave as the only displacement and no bump.'), ['id'],id=ID,height=integer(64,1280),spp=integer(1,96),depth=integer(0,6),backend=enum(*backends()),compare=ID),
  spec('scene_export','Save editable scene and referenced OBJ assets as a ZIP on the MCP host. Returns its path and size.', ['id'],id=ID)
 ]
 
@@ -58,7 +94,9 @@ def validate(v,p):
     elif kind=='string':
         if not isinstance(v,str) or not p.get('minLength',0)<=len(v)<=p.get('maxLength',65536) or not re.fullmatch(p.get('pattern',r'[\s\S]*'),v):
             raise ValueError('invalid string or ID')
-        if 'enum' in p and v not in p['enum']:raise ValueError('invalid option')
+        if 'enum' in p and v not in p['enum']:raise ValueError('invalid option '+v[:40]+'; choose '+', '.join(p['enum']))
+    elif kind=='boolean':
+        if type(v)!=bool:raise ValueError('expected true or false')
     elif kind=='integer':
         if type(v)!=int or not p['minimum']<=v<=p['maximum']:raise ValueError('integer out of range')
     elif type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e6:raise ValueError('invalid number')
@@ -72,6 +110,35 @@ def read(id):
     folder=STORE/id
     if not (folder/'Scene.alaya').is_file():raise ValueError('unknown scene ID')
     return (folder/'Scene.alaya').read_text(),{p.name:p.read_text() for p in folder.glob('*.obj')}
+
+
+def check_shaders(g):
+    """Allow only shaders already in the host's core, with arguments they declare.
+
+    A .lisp path would build and run a host file, and argument names are copied
+    into generated C++, so both are checked before anything is compiled.
+    """
+    uses=[('surface',m,*v) for m,v in g.shaders.items()]+[('bump',m,*v) for m,v in g.bumps.items()]
+    uses+=[('displacement',m,*v[:2]) for m,v in g.displacements.items()]
+    if not uses:return
+    import dr_lisp
+    known=dr_lisp.catalog()
+    if not known:raise ValueError('no DR shader core on this host')
+    for kind,material,source,params in uses:
+        if not isinstance(source,str) or not re.fullmatch(r'[A-Za-z0-9_-]+',source):
+            raise ValueError(f'{material}: use a DR shader name, not a file')
+        entry=known.get(source.lower().replace('-','_'))
+        if not entry:raise ValueError(f'{material}: unknown shader {source}; alaya_status lists them')
+        if entry['kind']!=kind:raise ValueError(f"{material}: {source} is a {entry['kind']} shader, not {kind}")
+        declared=dict(entry['params'])
+        if kind=='surface':declared.update({'space-scale':'f','space-axes':'p'})
+        for key,values in params:
+            type_=declared.get(key.lower()) if isinstance(key,str) else None
+            if type_ not in ('f','p','c'):
+                names=', '.join(k for k,t in declared.items() if t!='s')
+                raise ValueError(f'{material}: {source} has no numeric parameter {str(key)[:40]}; it has {names}')
+            if len(values)!=(1 if type_=='f' else 3) or not all(map(math.isfinite,values)):
+                raise ValueError(f"{material}: {key} takes {'one number' if type_=='f' else 'three numbers'}")
 
 
 def checked(src,folder):
@@ -88,6 +155,7 @@ def checked(src,folder):
         raise ValueError("blob-bulk requires the local CLI")
     g=read_graph(root,folder/'Scene.alaya')
     if len(g.nodes)>128:raise ValueError('too many objects')
+    check_shaders(g)
     for _,_,obj in g.flatten():
         if isinstance(obj,tuple):generate(obj[0].expression(),(0,0,0),1,obj[1],(0,0,0))
     return g
@@ -106,22 +174,46 @@ def save(src,assets,parent=None):
     return result(id=id,parent=parent,nodes=list(g.nodes),materials=list(g.materials))
 
 
+# Number fields, then fields given as an expression.
+PLACE='offset rotate scale'.split()
+FIELDS=dict(camera=('from at up fov'.split(),[]),render=('height spp depth aspect'.split(),[]),
+            light=('position direction color intensity'.split(),[]),
+            material=('color roughness metallic ior'.split(),'shader bump displacement'.split()),
+            object=(PLACE+['radius'],'sdf blob material'.split()),
+            instance=(PLACE,'source material'.split()),group=(PLACE,['children']))
+
 def patch(src,changes):
     root=parse(src)
     for change in changes:
-        name,key,v=change['target'],change['field'],change['values']
+        name,key=change['target'],change['field']
+        if sum(k in change for k in ('values','expression','remove'))!=1 or change.get('remove') is False:
+            raise ValueError('give one of values, expression or remove=true for '+key)
         matches=[x for x in root[2:] if (x[0] if x[0] in ('render','camera') else x[1])==name]
         if len(matches)!=1:raise ValueError('unknown or ambiguous target '+name)
         node=matches[0]
-        allowed={'camera':'from at up fov','light':'position direction color intensity',
-                 'render':'height spp depth','material':'color metallic roughness'}
-        if key not in allowed.get(node[0],'offset rotate scale').split():raise ValueError('unsupported field '+key)
-        part=next((x for x in node if isinstance(x,list) and x[0]==key),None)
-        if part is None:
-            if key not in ('offset','rotate','scale'):raise ValueError('missing field '+key)
-            part=[key];node.append(part)
-        if node[0]=='render' and any(int(x)!=x for x in v):raise ValueError('integer render setting required')
-        part[1:]=[str(int(x) if int(x)==x else x) for x in v]
+        numeric,other=FIELDS[node[0]]
+        if key not in numeric+other:
+            raise ValueError(f"unsupported field {key}; {node[0]} has {', '.join(numeric+other)}")
+        if 'remove' in change:
+            if not any(isinstance(x,list) and x[0]==key for x in node):raise ValueError('missing field '+key)
+            part=None
+        elif 'expression' in change:
+            part=parse(change['expression'])
+            if part[0]!=key:raise ValueError(f'expression must be ({key} ...)')
+        else:
+            v=change['values']
+            if key in other:raise ValueError(f'{key} needs an expression')
+            if node[0]=='render' and key!='aspect' and any(int(x)!=x for x in v):raise ValueError('integer render setting required')
+            part=[key,*(str(int(x) if int(x)==x else x) for x in v)]
+        # A light has one of position or direction, and an object one kind of geometry.
+        drop={key}
+        if part:
+            for rivals in (('position','direction'),('sdf','blob','mesh')):
+                if key in rivals:drop.update(rivals)
+            if key=='blob':drop.add('radius')
+        at=next((i for i,x in enumerate(node) if isinstance(x,list) and x[0]==key),len(node))
+        keep=lambda xs:[x for x in xs if not isinstance(x,list) or x[0] not in drop]
+        node[:]=keep(node[:at])+([part] if part else [])+keep(node[at+1:])
     return serialize(root)
 
 
@@ -135,6 +227,24 @@ def serialize(root):
         g=checked(expr(root),p.parent)
         write_scene(g,p)
         return p.read_text()
+
+
+def status(args):
+    """What this server can do now, read from the host rather than written down here."""
+    import dr_lisp
+    known=dr_lisp.catalog()
+    if 'shader' in args:
+        name=args['shader'].lower().replace('-','_')
+        if name not in known:raise ValueError('unknown shader '+args['shader'])
+        types=dict(f='number',p='point (3 numbers)',c='color (3 numbers)',s='string (not settable)')
+        return dict(shader=name,kind=known[name]['kind'],
+                    params={k:types.get(t,t) for k,t in known[name]['params'].items()})
+    limits=next(t for t in TOOLS if t['name']=='alaya_scene_render')['inputSchema']['properties']
+    return dict(backends=backends(),
+                renderLimits={k:limits[k]['maximum'] for k in ('height','spp','depth')},
+                shaders={kind:sorted(n for n,e in known.items() if e['kind']==kind)
+                         for kind in ('surface','bump','displacement')},
+                notAvailable=['clouds, smoke and fire volumes','blob-bulk files','animation','custom .lisp shaders'])
 
 
 def process(cmd,data,timeout):
@@ -243,7 +353,10 @@ def call(name,args):
         return result(ids=[p.parent.name for p in recent[:20]])
     src,assets=read(id)
     if name=='alaya_scene_read':
-        return result(id=id,source=src,parent=(STORE/id/'parent').read_text(),assets=list(assets))
+        names={k:[] for k in ('object','instance','group','material','light')}
+        for x in parse(src)[2:]:
+            if x[0] in names:names[x[0]].append(x[1])
+        return result(id=id,source=src,names=names,parent=(STORE/id/'parent').read_text(),assets=list(assets))
     if name=='alaya_scene_edit':
         if ('changes' in args)==('source' in args):raise ValueError('choose changes or source')
         return save(args.get('source') or patch(src,args['changes']),assets,id)

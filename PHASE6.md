@@ -9,6 +9,7 @@ Alaya v0.2 / v0.3 のS式を利用。既存の五重塔用3ツールも維持。
 | alaya_scene_edit | id と changes または source で別の版を作成 |
 | alaya_solid | Sculta-Pipeで部品を追加、変更 |
 | alaya_scene_render | PNGと色の統計を返す。compare に同じ解像度の render_id を指定すると平均絶対差も返す |
+| alaya_status | 使えるバックエンド、描画の上限、DRシェーダー名。shader を指定するとその引数の一覧 |
 | alaya_scene_export | サーバー上の build/agent/シーンID/Scene.zip に保存 |
 
 変更後は返された新しいidを使う。旧版を再編集して分岐できる。例は以下の通り。
@@ -16,6 +17,20 @@ Alaya v0.2 / v0.3 のS式を利用。既存の五重塔用3ツールも維持。
 ```json
 {"id":"0123456789abcdef","changes":[{"target":"enamel","field":"color","values":[0.87,0.73,0.49]}]}
 ```
+
+changes の各項目は values（数値1〜3個）、expression（フィールド全体のS式）、remove（true で削除）のどれか1つを持つ。
+ガラス、DRシェーダー、変位、画像の縦横比、SDF、メタボールも編集できる。
+
+```json
+{"id":"0123456789abcdef","changes":[
+  {"target":"render","field":"aspect","values":[1.5]},
+  {"target":"enamel","field":"shader","expression":"(shader \"wood\" (ring-scale 14))"},
+  {"target":"brass","field":"ior","values":[1.5]}]}
+```
+
+物体、光源、材質の追加と削除は source で行う。構文は alaya_scene_create の説明に含まれる。
+シェーダーはホストのコアにある名前だけを受け付け、.lisp のパスは拒否する。
+雲・煙・炎、blob-bulk、連番描画はMCPから使えない。サービスは ALAYA_CPU_ONLY=1 のためCPUだけを提示する。
 
 ## ローカル
 
@@ -51,3 +66,4 @@ systemctl --user restart alaya-mcp.service
 ## テスト
 
 python3 test_agent.py --demo でラジオの変更前後を描画する。test_loop.py はモデル応答を模擬する。test_phase6_http.py はポートを開かずにHTTP処理を検証する。test_mcp.py は五重塔用。
+test_scene_tools.py は説明の作例、changes、シェーダーの検証を確認する（DRコアが必要）。
