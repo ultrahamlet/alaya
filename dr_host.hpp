@@ -350,9 +350,15 @@ inline bool bump(int slot, Context *c, F tangentU, F tangentV) {
   g.displacementArgs=h.args; g.surfaceArgs=h.args; g.pi=3.141592653589793; g.ncomps=3; g.enter=1; g.alpha=1;
   const Float tu[3]={tangentU.x,tangentU.y,tangentU.z}, tv[3]={tangentV.x,tangentV.y,tangentV.z};
   give(g.dPdu,tu); give(g.dPdv,tv); g.u=c->u; g.v=c->v; g.s=c->s; g.t=c->t; g.ncomps=3; g.enter=1;
+  // DR's mod keeps the sign of its argument, so a pattern written for UVs
+  // disappears below zero. A whole-number shift keeps s and t positive.
+  constexpr double shift=4096;
+  g.u+=shift; g.v+=shift; g.s+=shift; g.t+=shift;
+  // init() writes the shader's defaults, so the scene's values go in after it.
+  DRSGV *previous=sqm_dr_sgv_get(); sqm_dr_sgv_set(&g); entry.init();
   for(int i=0;i<entry.count;i++)
     for(int k=0;k<entry.params[i].size;k++) h.args[entry.index[i]][k]=entry.params[i].value[k];
-  DRSGV *previous=sqm_dr_sgv_get(); sqm_dr_sgv_set(&g); entry.init(); entry.run();
+  entry.run();
   sqm_dr_sgv_set(previous);
   for (int k=0;k<3;k++) c->N[k]=Float(g.N[k]);
   return true;

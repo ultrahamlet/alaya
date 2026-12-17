@@ -470,14 +470,28 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       bumpContext.N[0]=bumpContext.Ng[0]=n.x; bumpContext.I[0]=d.x; bumpContext.E[0]=cam.eye.x;
       bumpContext.N[1]=bumpContext.Ng[1]=n.y; bumpContext.I[1]=d.y; bumpContext.E[1]=cam.eye.y;
       bumpContext.N[2]=bumpContext.Ng[2]=n.z; bumpContext.I[2]=d.z; bumpContext.E[2]=cam.eye.z;
-      F axis = fabs(n.z) < .9f ? F{0,0,1} : F{0,1,0};
-      F tangentU=norm(cp(axis,n)), tangentV=norm(cp(n,tangentU));
-      // SDF and metaball hits do not carry mesh UVs. Use a stable world-space
-      // tangent projection so procedural bump patterns work on implicit forms.
-      bumpContext.u=bumpContext.s=dp(p,tangentU);
-      bumpContext.v=bumpContext.t=dp(p,tangentV);
+      // Hits carry no UVs, so s and t are two world axes, chosen by the
+      // dominant axis of the normal (box projection). The tangents are the
+      // surface's derivatives along them. Projecting p on per-point tangents
+      // instead gives s = t = 0 all over a sphere at the origin.
+      const float ax=fabs(n.x), ay=fabs(n.y), az=fabs(n.z);
+      F tangentU, tangentV;
+      if(az>=ax && az>=ay){
+        bumpContext.s=p.x; bumpContext.t=p.y;
+        tangentU=F{1,0,-n.x/n.z}; tangentV=F{0,1,-n.y/n.z};
+      }else if(ay>=ax){
+        bumpContext.s=p.x; bumpContext.t=p.z;
+        tangentU=F{1,-n.x/n.y,0}; tangentV=F{0,-n.z/n.y,1};
+      }else{
+        bumpContext.s=p.y; bumpContext.t=p.z;
+        tangentU=F{-n.y/n.x,1,0}; tangentV=F{-n.z/n.x,0,1};
+      }
+      bumpContext.u=bumpContext.s;
+      bumpContext.v=bumpContext.t;
       drl::bump(slot,&bumpContext,tangentU,tangentV);
-      n=norm(F{bumpContext.N[0],bumpContext.N[1],bumpContext.N[2]});
+      const F bumped={bumpContext.N[0],bumpContext.N[1],bumpContext.N[2]};
+      const float size=dp(bumped,bumped);
+      if(size>1e-12f && size<1e12f) n=norm(bumped);
     }
     if (slot >= 0 && drl::shaderFor(slot) >= 0) {
       const drl::Shade sh = drl::shade(g, cam.eye, slot, p, n, d, a.base, hit.u, hit.v);
