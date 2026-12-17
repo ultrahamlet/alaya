@@ -33,7 +33,7 @@ The original pagoda model is an exterior study. model.cpp lays out the structura
 
 ## MCP
 
-Run python3 server.py for stdio after building. Nine tools are served. Three inspect the host and regenerate or render the sample pagoda, and six create, read, edit, render and export scenes ([PHASE6.md](PHASE6.md)). Clouds, blob-bulk and animation are CLI only. For a CPU-only Unix socket worker run python3 resident.py serve and use python3 resident.py relay from a client. Run only one worker per build directory.
+Run python3 server.py for stdio after building. Ten tools are served. Three inspect the host and regenerate or render the sample pagoda, and seven create, read, edit, render and export scenes, including clouds, smoke and fire ([PHASE6.md](PHASE6.md)). Blob-bulk and animation are CLI only. For a CPU-only Unix socket worker run python3 resident.py serve and use python3 resident.py relay from a client. Run only one worker per build directory.
 
 For the optional loopback HTTP adapter, generate a private 64-character hex key in ~/.cache/alaya-mcp/http.key with permissions 0600 after starting the worker. Run python3 streamable_http.py serve, then python3 streamable_http.py test in another terminal. The endpoint is http://127.0.0.1:8765/mcp and requires X-Alaya-Key. Keep keys and machine-specific configuration outside Git. bridge183_cpu.py is an optional local llama-server client.
 

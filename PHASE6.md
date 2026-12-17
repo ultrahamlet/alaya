@@ -10,6 +10,7 @@ Alaya v0.2 / v0.3 のS式を利用。既存の五重塔用3ツールも維持。
 | alaya_solid | Sculta-Pipeで部品を追加、変更 |
 | alaya_scene_render | PNGと色の統計を返す。compare に同じ解像度の render_id を指定すると平均絶対差も返す |
 | alaya_status | 使えるバックエンド、描画の上限、DRシェーダー名。shader を指定するとその引数の一覧 |
+| alaya_scene_volumes | 雲、霧、煙、炎、光芒、陽炎をシーンに設定、削除 |
 | alaya_scene_export | サーバー上の build/agent/シーンID/Scene.zip に保存 |
 
 変更後は返された新しいidを使う。旧版を再編集して分岐できる。例は以下の通り。
@@ -30,7 +31,26 @@ changes の各項目は values（数値1〜3個）、expression（フィール�
 
 物体、光源、材質の追加と削除は source で行う。構文は alaya_scene_create の説明に含まれる。
 シェーダーはホストのコアにある名前だけを受け付け、.lisp のパスは拒否する。
-雲・煙・炎、blob-bulk、連番描画はMCPから使えない。サービスは ALAYA_CPU_ONLY=1 のためCPUだけを提示する。
+blob-bulk と連番描画はMCPから使えない。サービスは ALAYA_CPU_ONLY=1 のためCPUだけを提示する。
+
+### 雲・霧・煙・炎
+
+alaya_scene_volumes に id と volumes を渡すと、以後の alaya_scene_render がボリュームも描画する。
+設定は版ごとにシーンと一緒に保存され、編集しても引き継がれる。形式は `./alaya clouds` の複数ボリューム用JSONと同じ。
+bounds は lobes から、sun は最初の平行光から補う。削除は `"remove":true`。
+
+```json
+{"id":"0123456789abcdef","volumes":[{"name":"cloud",
+  "lobes":[{"center":[-9,45,17],"radius":[9,6,4]},{"center":[-3,46,20],"radius":[7,6,5]}],
+  "dr_volume":{"shader":"volumetriccloud","params":{"scale":0.65,"coverage":0.59,"density-gain":2.4}},
+  "motion":{"phase":[0.6,0.1,0]}}]}
+```
+
+- シェーダーは volumetriccloud、volumetricfog、volumetricsmoke、volumetricsmokepuffs、volumetricfire。引数は alaya_status の shader で調べる。
+- alaya_scene_render の time（秒）で motion に沿って動く。grid_scale（0.35〜1）を下げると速い。
+- 作例は template の MixedValley（雲・霧・煙）、Kiln（煙）、Furnace（炎）。
+- 夕空になり、地面は自動では描かれない。間接光はなく、DRシェーダー、bump、変位は単色で描かれて warnings に出る。CPU専用。
+- 書き出したZIPの Volume.json は `./alaya clouds Scene.alaya Volume.json out.png` で描画できる。
 
 ## ローカル
 
@@ -53,7 +73,7 @@ llamAmpere が同じホストの 127.0.0.1:8080 で起動中の場合は次の�
 Mac側で build/tower.obj がなければ BACKEND=cpu ./alaya build 96 1 を先に実行する。
 bash VerifyPhase6_183.command は新規ディレクトリで検証する。--agent を加えると実際のロード済みモデルでも試験する。各実行は別ディレクトリを使う。
 
-bash VerifyPhase6_183.command --activate は検証後に既存のユーザーサービスのワーカーを切り替える。HTTPゲートウェイ、キー、SSHトンネルは維持する。切替時は処理中のジョブが終了するため、空いている時に行う。MacのMCP設定で再接続し9ツールを確認する。URL は http://127.0.0.1:8765/mcp 。既存 X-Alaya-Key を使用。proxy と Authorization はオフ。
+bash VerifyPhase6_183.command --activate は検証後に既存のユーザーサービスのワーカーを切り替える。HTTPゲートウェイ、キー、SSHトンネルは維持する。切替時は処理中のジョブが終了するため、空いている時に行う。MacのMCP設定で再接続し10ツールを確認する。URL は http://127.0.0.1:8765/mcp 。既存 X-Alaya-Key を使用。proxy と Authorization はオフ。
 
 元に戻す場合は183番で以下を実行する。
 
@@ -66,4 +86,5 @@ systemctl --user restart alaya-mcp.service
 ## テスト
 
 python3 test_agent.py --demo でラジオの変更前後を描画する。test_loop.py はモデル応答を模擬する。test_phase6_http.py はポートを開かずにHTTP処理を検証する。test_mcp.py は五重塔用。
+test_scene_volumes.py は雲・煙・炎のツールを確認する（DRコアが必要）。
 test_scene_tools.py は説明の作例、changes、シェーダーの検証を確認する（DRコアが必要）。

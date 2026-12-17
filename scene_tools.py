@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 from graph import Blob, read_graph
@@ -63,30 +64,71 @@ sdf: sphere (radius r); box (half x y z); ellipsoid (radii x y z); torus (major 
 blob: metaballs that fuse within one object. ball scale is the influence radius, larger than the visible surface; optional (super x y z) exponents 2-16.
 Example:
 """+EXAMPLE
+def number(a,b):
+    return dict(type='number',minimum=a,maximum=b)
+
+VEC=dict(type='array',minItems=3,maxItems=3,items=dict(type='number'))
+BOUNDS=dict(type='object',properties=dict(min=VEC,max=VEC),required=['min','max'],additionalProperties=False)
+def record(required=(),**props):
+    return dict(type='object',properties=props,required=list(required),additionalProperties=False)
+VOLUME=record(['name','lobes','dr_volume'],name=NAME,
+    lobes=dict(type='array',minItems=1,maxItems=96,items=record(['center','radius'],center=VEC,radius=VEC)),
+    dr_volume=record(['shader'],shader=NAME,params=dict(type='object'),tint=VEC),
+    bounds=BOUNDS,motion=dict(type='object'),
+    direct_light=record(strength=number(0,100),radius=number(.01,100)),scatter_emission=dict(type='boolean'))
+GOD_RAYS=record(bounds=BOUNDS,density=number(0,1),bottom=dict(type='number'),top=dict(type='number'),
+    intensity=number(0,8),anisotropy=number(0,.95),cloud_shadows=dict(type='boolean'))
+HEAT_HAZE=record(['bounds'],bounds=BOUNDS,strength=number(0,.25),noise_scale=number(.01,100),velocity=VEC)
+VOLUME_EXAMPLE=dict(volumes=[
+    dict(name='cloud',lobes=[dict(center=[-9,45,17],radius=[9,6,4]),dict(center=[-3,46,20],radius=[7,6,5]),
+                             dict(center=[4,45,17],radius=[8,6,4])],
+         dr_volume=dict(shader='volumetriccloud',tint=[.98,.97,.95],
+                        params={'phase':[8.5,0,0],'scale':.65,'coverage':.59,'density-gain':2.4,'edge-width':.58}),
+         motion=dict(phase=[.6,.1,0])),
+    dict(name='smoke',lobes=[dict(center=[3,0,7.5],radius=[5,4,5.5])],
+         dr_volume=dict(shader='volumetricsmoke',tint=[.32,.39,.52],
+                        params={'origin':[0,0,3],'wind':[3,0,0],'height':9,'base-radius':.4,'spread':1.4,'density':1.8,'phase':[0,0,0]}),
+         motion=dict(phase=[1.6,.3,2.8])),
+    dict(name='fire',lobes=[dict(center=[4,-3,1.2],radius=[1.2,1.1,1.2])],
+         dr_volume=dict(shader='volumetricfire',tint=[.22,.13,.07],
+                        params={'origin':[4,-3,.2],'height':1.9,'base-radius':.8,'density':4.8,'intensity':1.6}),
+         direct_light=dict(strength=2,radius=.3))])
+VOLUME_HELP='''Fork id. Set clouds, fog, smoke or fire on a scene; scene_render then draws them. Replaces all earlier volume settings (scene_read returns them); remove=true deletes them. Coordinates are world space, Z-up.
+Each volume has lobes (ellipsoids whose union limits where it exists) and dr_volume {shader, params, tint}. Shaders: volumetriccloud, volumetricfog, volumetricsmoke, volumetricsmokepuffs, volumetricfire; alaya_status with shader lists params. For smoke and fire, params.origin is the source point and a lobe must enclose the plume from there to its top. Optional per volume: bounds (default: around the lobes), motion {point param: velocity per second} used by scene_render time, direct_light {strength, radius} so that fire lights the scene, scatter_emission so that smoke catches that light.
+sun points toward the sun (default: opposite the first directional light). god_rays adds sunbeams through haze; keep density near .01. heat_haze refracts what is seen through its bounds. volume_bounce_samples 0-8 needs direct_light.
+A scene with volumes has an evening sky, no automatic ground (add a large flat object), no indirect light, and draws DR shader, bump and displacement materials as plain color; glass shows a daytime sky. Image width defaults to 16:9.
+Example: '''+json.dumps(VOLUME_EXAMPLE,separators=(',',':'))
+# Scenes with volumes: the scene, and the settings as the CLI reads them.
+VOLUME_TEMPLATES=dict(MixedValley=('clouds/MixedValley','clouds/MixedValleyAll'),
+                      Kiln=('smoke/Kiln','smoke/KilnCalm'),Furnace=('fire/Furnace','fire/FurnaceOn'))
 EDIT=dict(type='object',properties=dict(target=NAME,field=NAME,
           values=dict(type='array',minItems=1,maxItems=3,items=dict(type='number')),
           expression=dict(type='string',minLength=3,maxLength=32768),
           remove=dict(type='boolean')),
           required=['target','field'],additionalProperties=False)
 TOOLS=[
- spec('scene_create','Start from Radio, Fusion or Studio, or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID. Not available through MCP: clouds, smoke and fire volumes, blob-bulk files, animation.\n'+SYNTAX,template=enum('Radio','Fusion','Studio'),source=SOURCE),
+ spec('scene_create','Start from a template or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID. Templates with volumes: MixedValley (clouds, fog, smoke over mountains), Kiln (chimney smoke), Furnace (fire). Add clouds, fog, smoke or fire to any scene with alaya_scene_volumes. Not available through MCP: blob-bulk files, animation.\n'+SYNTAX,template=enum('Radio','Fusion','Studio',*VOLUME_TEMPLATES),source=SOURCE),
  spec('scene_read','Read editable scene source with object, material and light names. To recover earlier IDs omit id for a recent list.',id=ID),
  spec('scene_edit','Fork id. Send changes or full replacement source. Use the returned id. Each change names a target (object, instance, group, material or light name, or camera or render), a field, and exactly one of: values (1-3 numbers), expression (the whole field in scene syntax) or remove=true (optional fields). '
   'Number fields: camera from at up fov; render height spp depth aspect; light position direction color intensity; material color roughness metallic ior; object, instance and group offset rotate scale; sdf object radius. '
   'Expression fields: material shader bump displacement; object sdf blob material; instance source material; group children. '
   'Example: {"target":"enamel","field":"shader","expression":"(shader \\"wood\\" (ring-scale 14))"}. Syntax is in alaya_scene_create. To add or delete an object, light or material send source.', ['id'],id=ID,source=SOURCE,changes=dict(type='array',items=EDIT,minItems=1,maxItems=40)),
  spec('solid','Fork id. Add or replace one named mesh using Sculta-Pipe, e.g. part = box(2,1,1) | bevel(vertical,0.1,segs=3). Existing mesh available as load("input.obj",yup=false). New objects start at the origin.', ['id','name','code'],id=ID,name=NAME,code=dict(type='string',minLength=1,maxLength=8192),material=NAME),
- spec('scene_render','Render id using Alaya. Returns PNG, actual backend and image statistics. height, spp and depth default to 320, 4 and 2; the render values stored in the scene are not used here, except aspect. Optionally compare against a previous render ID of the same size. '
-  +('This server renders on the CPU only.' if backends()==['cpu'] else 'Defaults to CPU. GPU supports waterwave as the only displacement and no bump.'), ['id'],id=ID,height=integer(64,1280),spp=integer(1,96),depth=integer(0,6),backend=enum(*backends()),compare=ID),
- spec('scene_export','Save editable scene and referenced OBJ assets as a ZIP on the MCP host. Returns its path and size.', ['id'],id=ID)
+ spec('scene_volumes',VOLUME_HELP,['id'],id=ID,volumes=dict(type='array',minItems=1,maxItems=8,items=VOLUME),
+      sun=VEC,god_rays=GOD_RAYS,heat_haze=HEAT_HAZE,volume_bounce_samples=integer(0,8),remove=dict(type='boolean')),
+ spec('scene_render','Render id using Alaya. Returns PNG, actual backend and image statistics. height, spp and depth default to 320, 4 and 2; the render values stored in the scene are not used here, except aspect. Optionally compare against a previous render ID of the same size. For scenes with volumes: time moves them (seconds), grid_scale .35-1 trades detail for speed, and depth has no effect. '
+  +('This server renders on the CPU only.' if backends()==['cpu'] else 'Defaults to CPU. GPU supports waterwave as the only displacement and no bump.'), ['id'],id=ID,height=integer(64,1280),spp=integer(1,96),depth=integer(0,6),backend=enum(*backends()),compare=ID,time=number(0,100000),grid_scale=number(.35,1)),
+ spec('scene_export','Save editable scene and referenced OBJ assets, and Volume.json if it has volumes, as a ZIP on the MCP host. Returns its path and size.', ['id'],id=ID)
 ]
 
 
 def validate(v,p):
     kind=p['type']
     if kind=='object':
-        if not isinstance(v,dict) or set(v)-p['properties'].keys() or set(p['required'])-v.keys():
-            raise ValueError('invalid or missing arguments')
+        if not isinstance(v,dict):raise ValueError('expected an object')
+        if 'properties' not in p:return
+        wrong=[*(set(v)-p['properties'].keys()),*(set(p['required'])-v.keys())]
+        if wrong:raise ValueError('invalid or missing arguments: '+', '.join(sorted(k[:40] for k in wrong)))
         for k,x in v.items():validate(x,p['properties'][k])
     elif kind=='array':
         if not isinstance(v,list) or not p['minItems']<=len(v)<=p['maxItems']:raise ValueError('array size')
@@ -100,6 +142,8 @@ def validate(v,p):
     elif kind=='integer':
         if type(v)!=int or not p['minimum']<=v<=p['maximum']:raise ValueError('integer out of range')
     elif type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e6:raise ValueError('invalid number')
+    elif not p.get('minimum',v)<=v<=p.get('maximum',v):
+        raise ValueError(f"{v} is outside {p['minimum']} to {p['maximum']}")
 
 
 def result(**data):
@@ -141,6 +185,78 @@ def check_shaders(g):
                 raise ValueError(f"{material}: {key} takes {'one number' if type_=='f' else 'three numbers'}")
 
 
+def volume_shaders():
+    """Volume shaders in the core that cloud_render loads, which is not the surface shaders' core."""
+    import dr_lisp
+    from dr_core import resolve_core
+    try:core=resolve_core(os.environ.get('DR_CORE'))
+    except OSError:return {}
+    # shader.core also has an older kind of volume shader that does not write a density.
+    return {k:v for k,v in dr_lisp.catalog([core]).items() if v['kind']=='volume' and k.startswith('volumetric')}
+
+
+def around(boxes):
+    """Smallest bounds holding every (lower, upper) pair."""
+    lower,upper=zip(*boxes)
+    return dict(min=[min(c) for c in zip(*lower)],max=[max(c) for c in zip(*upper)])
+
+
+def volume_settings(args,g):
+    """Fill in defaults and check everything cloud_render would read. Returns its JSON."""
+    import copy
+    from cloud_render import multi_volume_source
+    out=copy.deepcopy({k:args[k] for k in ('sun','volumes','god_rays','heat_haze','volume_bounce_samples') if k in args})
+    known=volume_shaders()
+    if not known:raise ValueError('no DR volume shader core on this host')
+    for volume in out['volumes']:
+        name,config=volume['name'],volume['dr_volume']
+        entry=known.get(config['shader'].lower().replace('-','_'))
+        if not entry:raise ValueError(f"{name}: unknown volume shader {config['shader']}; choose "+', '.join(sorted(known)))
+        for key,value in config.get('params',{}).items():
+            type_=entry['params'].get(key.lower())
+            if type_ not in ('f','p','c'):
+                raise ValueError(f"{name}: {config['shader']} has no parameter {key[:40]}; it has "+', '.join(entry['params']))
+            if isinstance(value,list)!=(type_!='f'):
+                raise ValueError(f"{name}: {key} takes {'one number' if type_=='f' else 'three numbers'}")
+        if 'bounds' not in volume:
+            # A little room, so that rounding cannot push a lobe outside.
+            volume['bounds']=around([([c-1.001*r for c,r in zip(l['center'],l['radius'])],
+                                      [c+1.001*r for c,r in zip(l['center'],l['radius'])]) for l in volume['lobes']])
+    if 'sun' not in out:
+        light=next((v for kind,v,_,_ in g.lights.values() if kind=='direction'),None)
+        out['sun']=[-x for x in light] if light else [.4,-.6,.5]
+    if 'god_rays' in out and 'bounds' not in out['god_rays']:
+        out['god_rays']['bounds']=around([(v['bounds']['min'],v['bounds']['max']) for v in out['volumes']])
+    try:multi_volume_source(out)
+    except (KeyError,TypeError) as exc:raise ValueError(f'invalid volume settings: {exc}')
+    return out
+
+
+def volumes_of(id):
+    path=STORE/id/'Volume.json'
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def ignored(g):
+    """Say what the volume renderer leaves out, instead of drawing it wrong in silence."""
+    names=sorted({*g.shaders,*g.bumps,*g.displacements})
+    return [f"With volumes, DR shaders, bump and displacement are not drawn: {', '.join(names)}"] if names else []
+
+
+def template(name):
+    """Source, OBJ assets and volume settings of a built-in example."""
+    if name not in VOLUME_TEMPLATES:return (ROOT/'examples'/(name+'.alaya')).read_text(),{},None
+    scene,volume=(ROOT/'examples'/p for p in VOLUME_TEMPLATES[name])
+    src=scene.with_suffix('.alaya').read_text()
+    settings=json.loads(volume.with_suffix('.json').read_text())
+    if 'volumes' not in settings:
+        settings=dict(sun=settings['sun'],volumes=[dict(name=name.lower(),**{k:settings[k] for k in ('bounds','lobes','dr_volume')})])
+    meshes={part[1] for node in parse(src)[2:] for part in node[2:] if part[0]=='mesh'}
+    # MCP scenes keep their meshes beside them, so drop any folder from the paths.
+    for m in meshes:src=src.replace(json.dumps(m),json.dumps(Path(m).name))
+    return src,{Path(m).name:(scene.parent/m).read_text() for m in meshes},settings
+
+
 def checked(src,folder):
     if len(src)>65536 or src.count('(')>3000:raise ValueError('scene too large')
     root=parse(src)
@@ -161,7 +277,7 @@ def checked(src,folder):
     return g
 
 
-def save(src,assets,parent=None):
+def save(src,assets,parent=None,volumes=None):
     id=secrets.token_hex(8)
     with tempfile.TemporaryDirectory(dir=STORE) as tmp:
         p=Path(tmp)
@@ -170,8 +286,12 @@ def save(src,assets,parent=None):
         project(dict(source=src,assets=assets),p,'open')
         (p/'Scene.alaya').write_text(src)
         (p/'parent').write_text(parent or '')
+        extra={}
+        if volumes:
+            (p/'Volume.json').write_text(json.dumps(volumes))
+            extra=dict(volumes=[v['name'] for v in volumes['volumes']],warnings=ignored(g))
         p.rename(STORE/id)
-    return result(id=id,parent=parent,nodes=list(g.nodes),materials=list(g.materials))
+    return result(id=id,parent=parent,nodes=list(g.nodes),materials=list(g.materials),**extra)
 
 
 # Number fields, then fields given as an expression.
@@ -232,7 +352,7 @@ def serialize(root):
 def status(args):
     """What this server can do now, read from the host rather than written down here."""
     import dr_lisp
-    known=dr_lisp.catalog()
+    known={**dr_lisp.catalog(),**volume_shaders()}
     if 'shader' in args:
         name=args['shader'].lower().replace('-','_')
         if name not in known:raise ValueError('unknown shader '+args['shader'])
@@ -243,8 +363,8 @@ def status(args):
     return dict(backends=backends(),
                 renderLimits={k:limits[k]['maximum'] for k in ('height','spp','depth')},
                 shaders={kind:sorted(n for n,e in known.items() if e['kind']==kind)
-                         for kind in ('surface','bump','displacement')},
-                notAvailable=['clouds, smoke and fire volumes','blob-bulk files','animation','custom .lisp shaders'])
+                         for kind in ('surface','bump','displacement')}|{'volume':sorted(volume_shaders())},
+                notAvailable=['blob-bulk files','animation','custom .lisp shaders'])
 
 
 def process(cmd,data,timeout):
@@ -305,7 +425,13 @@ def render(id,a):
     scene=checked((folder/'Scene.alaya').read_text(),folder)
     scene.render=replace(scene.render,height=a.get('height',320),spp=a.get('spp',4),depth=a.get('depth',2))
     ppm=folder/'frame.ppm'
-    backend=output(scene,ppm,backend=a.get('backend','cpu'))
+    if (folder/'Volume.json').is_file():
+        subprocess.run([sys.executable,'cloud_render.py',folder/'Scene.alaya',folder/'Volume.json',ppm,
+                        '--height',str(scene.render.height),'--spp',str(scene.render.spp),
+                        '--time',str(a.get('time',0)),'--volume-grid-scale',str(a.get('grid_scale',1))],
+                       check=True,stdout=subprocess.DEVNULL)
+        backend='cpu'
+    else:backend=output(scene,ppm,backend=a.get('backend','cpu'))
     png(ppm,folder/'frame.png')
     print(backend)
 
@@ -314,10 +440,14 @@ def frame(id,a):
     if os.environ.get('ALAYA_CPU_ONLY')=='1':a=dict(a,backend='cpu')
     rid=secrets.token_hex(8)
     src,assets=read(id)
+    volumes=volumes_of(id)
+    if volumes and a.get('backend','cpu') not in ('cpu','auto'):raise ValueError('volumes render on the CPU only')
+    if not volumes and {'time','grid_scale'}&a.keys():raise ValueError('time and grid_scale need a scene with volumes')
     with tempfile.TemporaryDirectory(dir=STORE) as tmp:
         p=Path(tmp)
         (p/'Scene.alaya').write_text(src)
         for k,v in assets.items():(p/k).write_text(v)
+        if volumes:(p/'Volume.json').write_text(json.dumps(volumes))
         start=time.monotonic()
         backend=process([sys.executable,'scene_tools.py',p.name],json.dumps(a),300).strip()
         raw=(p/'frame.ppm').read_bytes()
@@ -325,6 +455,7 @@ def frame(id,a):
         meta=dict(id=id,render_id=rid,backend=backend,seconds=round(time.monotonic()-start,3),
                   size=size.decode(),mean_rgb=[round(sum(pixels[k::3])/(len(pixels)//3),2) for k in range(3)],
                   clipped_channels=round((pixels.count(0)+pixels.count(255))/len(pixels),6))
+        if volumes:meta['warnings']=ignored(checked(src,p))
         if 'compare' in a:
             prev=STORE/a['compare']/'frame.ppm'
             if not prev.is_file():raise ValueError('unknown render ID')
@@ -346,27 +477,41 @@ def call(name,args):
     id=args.get('id')
     if name=='alaya_scene_create':
         if 'source' in args and 'template' in args:raise ValueError('choose source or template')
-        src=args.get('source') or (ROOT/'examples'/(args.get('template','Studio')+'.alaya')).read_text()
-        return save(src,{})
+        if 'source' in args:return save(args['source'],{})
+        src,assets,volumes=template(args.get('template','Studio'))
+        return save(src,assets,volumes=volumes)
     if name=='alaya_scene_read' and not id:
         recent=sorted(STORE.glob('*/Scene.alaya'),key=lambda p:p.stat().st_mtime,reverse=True)
         return result(ids=[p.parent.name for p in recent[:20]])
     src,assets=read(id)
+    volumes=volumes_of(id)
+    if name=='alaya_scene_volumes':
+        if ('volumes' in args)==('remove' in args) or args.get('remove') is False:
+            raise ValueError('give volumes, or remove=true')
+        if 'remove' in args:
+            if len(args)>2:raise ValueError('remove=true takes only id')
+            return save(src,assets,id)
+        with tempfile.TemporaryDirectory(dir=STORE) as tmp:
+            return save(src,assets,id,volume_settings(args,checked(src,Path(tmp))))
     if name=='alaya_scene_read':
         names={k:[] for k in ('object','instance','group','material','light')}
         for x in parse(src)[2:]:
             if x[0] in names:names[x[0]].append(x[1])
-        return result(id=id,source=src,names=names,parent=(STORE/id/'parent').read_text(),assets=list(assets))
+        return result(id=id,source=src,names=names,parent=(STORE/id/'parent').read_text(),assets=list(assets),**(dict(volumes=volumes) if volumes else {}))
     if name=='alaya_scene_edit':
         if ('changes' in args)==('source' in args):raise ValueError('choose changes or source')
-        return save(args.get('source') or patch(src,args['changes']),assets,id)
-    if name=='alaya_solid':return save(solid(src,assets,args),assets,id)
+        return save(args.get('source') or patch(src,args['changes']),assets,id,volumes)
+    if name=='alaya_solid':return save(solid(src,assets,args),assets,id,volumes)
     if name=='alaya_scene_render':return frame(id,args)
     with tempfile.TemporaryDirectory(dir=STORE) as tmp:
         _,archive=project(dict(source=src,assets=assets),Path(tmp),'save')
         dest=STORE/id/'Scene.zip'
         temp=Path(tmp)/'Scene.zip'
-        temp.write_bytes(archive);temp.replace(dest)
+        temp.write_bytes(archive)
+        if volumes:
+            # ./alaya clouds Scene.alaya Volume.json out.png
+            with zipfile.ZipFile(temp,'a',zipfile.ZIP_DEFLATED) as z:z.writestr('Volume.json',json.dumps(volumes,indent=1))
+        temp.replace(dest)
         return result(id=id,zip=str(dest),bytes=len(archive))
 
 

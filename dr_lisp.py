@@ -121,9 +121,9 @@ print(json.dumps(found))
 _catalog = {}
 
 
-def catalog():
-    """{shader name: {kind, params: {name: f, p, c or s}}} read from the default cores."""
-    cores = [p.resolve() for p in default_cores() if p.is_file()]
+def catalog(cores=None):
+    """{shader name: {kind, params: {name: f, p, c or s}}} read from cores, or the default ones."""
+    cores = [p.resolve() for p in (default_cores() if cores is None else cores) if p.is_file()]
     stamp = tuple((str(p), p.stat().st_mtime_ns) for p in cores)
     if stamp not in _catalog:
         found = {}
@@ -139,7 +139,6 @@ def catalog():
                 raise ValueError("cannot read shader core: "+run.stderr[-300:])
             # The renderer refuses a shader whose parameter metadata is inconsistent.
             found = {name: entry for name, entry in json.loads(run.stdout).items() if entry.pop("loads")}
-        _catalog.clear()
         _catalog[stamp] = found
     return _catalog[stamp]
 

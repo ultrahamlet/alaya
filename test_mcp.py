@@ -10,7 +10,7 @@ def msg(m,params={},idx=1):
         return v['result']
 assert msg('initialize',dict(protocolVersion='2025-06-18',capabilities={},clientInfo={'name':'test','version':'1'}))['protocolVersion']=='2025-06-18'
 msg('notifications/initialized',idx=None)
-assert len(msg('tools/list')['tools'])==9
+assert len(msg('tools/list')['tools'])==10
 def call(name,**args):
     return msg('tools/call',dict(name=name,arguments=args))
 print(call('alaya_status'))

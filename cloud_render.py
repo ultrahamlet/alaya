@@ -301,8 +301,8 @@ def main():
     if not (0 < args.scale <= 100 and 0 <= args.coverage <= 1 and
             0 <= args.gain <= 100 and .001 <= args.edge <= 1):
         parser.error("Invalid DR cloud parameters")
-    if args.output.suffix.lower() != ".png":
-        parser.error("output must have a .png extension")
+    if args.output.suffix.lower() not in (".png", ".ppm"):
+        parser.error("output must have a .png or .ppm extension")
     scene = read_scene(args.scene)
     if not isinstance(scene, Graph):
         parser.error("expected an Alaya scene graph")
@@ -428,8 +428,12 @@ def main():
                     env[f"DR_SHIFT_{axis}"] = str(speed * elapsed * args.scale)
             subprocess.run([exe, "-", ppm, str(height), str(spp), "0", "0", "0",
                             "0", "0", "0", "1", ".86", *assets], check=True, env=env)
-            png(ppm, args.output if args.frames == 1 else
-                args.output.with_name(f"{args.output.stem}_{frame:04d}.png"))
+            target = args.output if args.frames == 1 else args.output.with_name(
+                f"{args.output.stem}_{frame:04d}{args.output.suffix}")
+            if target.suffix.lower() == ".ppm":
+                target.write_bytes(ppm.read_bytes())
+            else:
+                png(ppm, target)
     print(f"Alaya cloud backend={args.backend}", file=sys.stderr)
 
 
