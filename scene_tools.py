@@ -56,7 +56,7 @@ EXAMPLE="""(scene (version 0.3)
  (instance "ball2" (source "ball") (offset 0 -1 .8) (scale .5))
  (group "pair" (children "ball" "ball2") (rotate 0 0 20)))"""
 SYNTAX="""World is Z-up; scale is uniform; rotate is XYZ degrees. Every name is unique. Fields by kind:
-material: color, roughness .02-1, metallic 0-1; optional ior (glass, not with shader), shader, bump (SDF and blob only), displacement (SDF and blob only). Shaders are DR names listed by alaya_status; .lisp files are not accepted. shader arguments are (name value); bump and displacement use (param name value). Surface shaders also take (space-scale s).
+material: color, roughness .02-1, metallic 0-1; optional ior (glass, not with shader), shader, bump (no effect on glass; dimpled or bumpy), displacement (SDF and blob only). Shaders are DR names listed by alaya_status; .lisp files are not accepted. shader arguments are (name value); bump and displacement use (param name value). Surface shaders also take (space-scale s).
 light: direction (travel direction) or position, color, intensity. render: height spp depth, optional aspect (width/height .25-4, default .75).
 object: one of sdf (optional bounding radius, default 9), blob or mesh; sdf and blob need a material. New meshes come from alaya_solid.
 sdf: sphere (radius r); box (half x y z); ellipsoid (radii x y z); torus (major R) (minor r); capsule (a x y z) (b x y z) (radius r); plane (normal x y z) (distance d); all but capsule and plane take (center x y z). Two children: union, intersection, subtract, smooth-union (k r), smooth-subtract (k r). One child: translate (t x y z), rotate (deg x y z), scale (s k), mirror (normal x y z). SDF local axes are Y-up: local (x,y,z) becomes (-x,-z,y).

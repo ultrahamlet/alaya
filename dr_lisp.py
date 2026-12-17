@@ -113,9 +113,9 @@ for path in sys.argv[2:]:
         return f().decode()
     for name in re.findall(r' T _?_key_(\\w+)$', listing, re.M):
         if name not in found:
-            kinds = text('_cls_'+name).split()
-            found[name] = dict(kind=text('_key_'+name),
-                               params=dict(zip(text('_sym_'+name).lower().split(), kinds)))
+            names, kinds = text('_sym_'+name).lower().split(), text('_cls_'+name).split()
+            found[name] = dict(kind=text('_key_'+name), params=dict(zip(names, kinds)),
+                               loads=len(names) == len(kinds))
 print(json.dumps(found))
 """
 _catalog = {}
@@ -137,7 +137,8 @@ def catalog():
                                      capture_output=True, text=True, timeout=60)
             if run.returncode:
                 raise ValueError("cannot read shader core: "+run.stderr[-300:])
-            found = json.loads(run.stdout)
+            # The renderer refuses a shader whose parameter metadata is inconsistent.
+            found = {name: entry for name, entry in json.loads(run.stdout).items() if entry.pop("loads")}
         _catalog.clear()
         _catalog[stamp] = found
     return _catalog[stamp]

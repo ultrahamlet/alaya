@@ -69,5 +69,6 @@ info=ok('status')
 assert info['backends']==['cpu'] and 'wood' in info['shaders']['surface'] and 'waterwave' in info['shaders']['displacement']
 assert 'ring-scale' in ok('status',shader='wood')['params']
 fails('unknown shader','status',shader='nosuchshader')
+assert 'bumpmap' not in info['shaders']['bump']  # image textures: the renderer cannot load it
 fails('choose cpu','scene_render',id=base,backend='cuda')
 print('PASS MCP descriptions, edits, shader checks and status')
