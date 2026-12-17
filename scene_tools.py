@@ -107,7 +107,7 @@ EDIT=dict(type='object',properties=dict(target=NAME,field=NAME,
           remove=dict(type='boolean')),
           required=['target','field'],additionalProperties=False)
 TOOLS=[
- spec('scene_create','Start from a template or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID. Templates with volumes: MixedValley (clouds, fog, smoke over mountains), Kiln (chimney smoke), Furnace (fire). Add clouds, fog, smoke or fire to any scene with alaya_scene_volumes. Not available through MCP: blob-bulk files, animation.\n'+SYNTAX,template=enum('Radio','Fusion','Studio',*VOLUME_TEMPLATES),source=SOURCE),
+ spec('scene_create','Start from a template or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID. Templates with volumes: MixedValley (clouds, fog, smoke over mountains), Kiln (chimney smoke), Furnace (fire). Add clouds, fog, smoke or fire to any scene with alaya_scene_volumes. To animate, use alaya_animation_create. Not available through MCP: blob-bulk files.\n'+SYNTAX,template=enum('Radio','Fusion','Studio',*VOLUME_TEMPLATES),source=SOURCE),
  spec('scene_read','Read editable scene source with object, material and light names. To recover earlier IDs omit id for a recent list.',id=ID),
  spec('scene_edit','Fork id. Send changes or full replacement source. Use the returned id. Each change names a target (object, instance, group, material or light name, or camera or render), a field, and exactly one of: values (1-3 numbers), expression (the whole field in scene syntax) or remove=true (optional fields). '
   'Number fields: camera from at up fov; render height spp depth aspect; light position direction color intensity; material color roughness metallic ior; object, instance and group offset rotate scale; sdf object radius. '
@@ -364,7 +364,7 @@ def status(args):
                 renderLimits={k:limits[k]['maximum'] for k in ('height','spp','depth')},
                 shaders={kind:sorted(n for n,e in known.items() if e['kind']==kind)
                          for kind in ('surface','bump','displacement')}|{'volume':sorted(volume_shaders())},
-                notAvailable=['blob-bulk files','animation','custom .lisp shaders'])
+                notAvailable=['blob-bulk files','custom .lisp shaders'])
 
 
 def process(cmd,data,timeout):

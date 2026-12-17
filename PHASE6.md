@@ -52,6 +52,29 @@ bounds は lobes から、sun は最初の平行光から補う。削除は `"re
 - 夕空になり、地面は自動では描かれない。間接光はなく、DRシェーダー、bump、変位は単色で描かれて warnings に出る。CPU専用。
 - 書き出したZIPの Volume.json は `./alaya clouds Scene.alaya Volume.json out.png` で描画できる。
 
+### アニメーション
+
+3つのツールで、MP4を作る。描画は裏で進み、呼び出しはすぐ戻る。
+
+1. alaya_animation_create … 動きを用意し、animation の ID を返す。方法は2つ。
+   - `{"folder":"名前"}`：用意済みフォルダの `data/Scene.alaya` と `data/frames/0000.json`〜をそのまま読む。引数なしで呼ぶとフォルダの一覧。`scene_at`（秒）でその瞬間を編集できるシーンにする。
+   - `{"id":"シーンID","seconds":4,"tracks":[...]}`：ボリューム、物体、カメラをキーフレームで動かす。
+2. alaya_animation_render … `preview`（秒、最大8個）で確認用の1枚を描く。なければMP4の描画を始め、job の ID を返す。同じ設定で呼び直すと、途中からの続きになる。
+3. alaya_animation_status … 進み具合、残り秒数、完成したMP4の場所。`"cancel":true` で中止。
+
+```json
+{"id":"0123456789abcdef","seconds":4,"tracks":[
+  {"targets":["body","eyes"],"wave":{"move":[0,0,0.12],"period":2},"keys":[{"t":0,"move":[6,0,0]},{"t":1.5,"move":[0,0,0]}]},
+  {"targets":["eyes"],"keys":[{"t":2,"scale":[1,1,1]},{"t":2.1,"scale":[1,1,0.1]},{"t":2.2,"scale":[1,1,1]}]}]}
+```
+
+- キーの項目は move（元の位置からのずれ）、rotate（度）、scale、tint、params、カメラは from、at、fov。`名前#0` で1つの lobe だけを動かせる。
+- 最大60秒・1440コマ。同時に描画するのは1本。全コマのPNGは `build/agent/<job>` に残り、自動削除されない。
+- `data/Animation.json`（任意）に fps、height、spp、depth、grid_scale の既定値を書ける。
+- フォルダの中のスクリプトは実行しない。読むのは Scene.alaya、Animation.json、frames の番号付きJSON、同じ階層のOBJだけで、外へのリンクは拒否する。
+- サービスの環境変数 `ALAYA_IMPORT` が読み込み元の親フォルダ、`ALAYA_EXPORT` が完成したMP4のコピー先。未設定なら、その機能は使わない。既存のファイルは上書きしない。
+- ワーカーを再起動すると描画は止まる。同じ設定で alaya_animation_render を呼べば続きから進む。ffmpeg が必要。
+
 ## ローカル
 
 Python 3.10以降、C++17、Node.jsを使用。リポジトリ直下で実行する。
@@ -73,7 +96,7 @@ llamAmpere が同じホストの 127.0.0.1:8080 で起動中の場合は次の�
 Mac側で build/tower.obj がなければ BACKEND=cpu ./alaya build 96 1 を先に実行する。
 bash VerifyPhase6_183.command は新規ディレクトリで検証する。--agent を加えると実際のロード済みモデルでも試験する。各実行は別ディレクトリを使う。
 
-bash VerifyPhase6_183.command --activate は検証後に既存のユーザーサービスのワーカーを切り替える。HTTPゲートウェイ、キー、SSHトンネルは維持する。切替時は処理中のジョブが終了するため、空いている時に行う。MacのMCP設定で再接続し10ツールを確認する。URL は http://127.0.0.1:8765/mcp 。既存 X-Alaya-Key を使用。proxy と Authorization はオフ。
+bash VerifyPhase6_183.command --activate は検証後に既存のユーザーサービスのワーカーを切り替える。HTTPゲートウェイ、キー、SSHトンネルは維持する。切替時は処理中のジョブが終了するため、空いている時に行う。MacのMCP設定で再接続し13ツールを確認する。URL は http://127.0.0.1:8765/mcp 。既存 X-Alaya-Key を使用。proxy と Authorization はオフ。
 
 元に戻す場合は183番で以下を実行する。
 
@@ -87,4 +110,5 @@ systemctl --user restart alaya-mcp.service
 
 python3 test_agent.py --demo でラジオの変更前後を描画する。test_loop.py はモデル応答を模擬する。test_phase6_http.py はポートを開かずにHTTP処理を検証する。test_mcp.py は五重塔用。
 test_scene_volumes.py は雲・煙・炎のツールを確認する（DRコアが必要）。
+test_animation_tools.py はキーフレーム、フォルダの読み込み、MP4、中止と再開を確認する（DRコアとffmpegが必要）。
 test_scene_tools.py は説明の作例、changes、シェーダーの検証を確認する（DRコアが必要）。

@@ -16,13 +16,14 @@ tools=[tool('alaya_render','Render the sample Horyuji pagoda only, to PNG. For a
        tool('alaya_rebuild','Regenerate the sample pagoda with Sculta, replacing generated mesh, and render preview. curve scales the eave lift.',dict(curve=schema('curve',(1,.4,1.4)))),
        tool('alaya_status','Report usable backends, render limits, DR shader names by kind and build tools. Give shader for the parameters of one shader.',
             dict(shader=dict(type='string',minLength=1,maxLength=80)))]
-import scene_tools
-tools.extend(scene_tools.TOOLS)
+import animation_tools, scene_tools
+tools.extend(scene_tools.TOOLS+animation_tools.TOOLS)
 def text(s):
     return dict(type='text',text=s)
 def call(name,args):
     import shutil
     if any(t["name"]==name for t in scene_tools.TOOLS):return scene_tools.call(name,args)
+    if any(t["name"]==name for t in animation_tools.TOOLS):return animation_tools.call(name,args)
     schema_=next(t['inputSchema'] for t in tools if t['name']==name)
     props=schema_['properties']
     if name=='alaya_status':

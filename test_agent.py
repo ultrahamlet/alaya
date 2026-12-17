@@ -20,7 +20,7 @@ def run():
         return info
     try:
         print(rpc('initialize',protocolVersion='2025-06-18')['serverInfo'])
-        assert len(rpc('tools/list')['tools'])==10
+        assert len(rpc('tools/list')['tools'])==13
         tool('scene_read',bad=True,id='../etc/passwd')
         tool('scene_create',bad=True,source=Path('examples/Radio.alaya').read_text().replace('radio-cone.obj','../bad.obj'))
         src=Path('examples/Fusion.alaya').read_text()

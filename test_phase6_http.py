@@ -26,9 +26,9 @@ def post(method,params,key='sample'):
     return json.loads(body)
 
 assert 'error' in post('tools/list',{},'wrong')
-assert len(post('tools/list',{})['result']['tools'])==10
+assert len(post('tools/list',{})['result']['tools'])==13
 def call(name,**args):
     return post('tools/call',dict(name=name,arguments=args))['result']['content']
 scene=json.loads(call('alaya_scene_create',template='Fusion')[0]['text'])
 assert call('alaya_scene_render',id=scene['id'],height=128,spp=1)[1]['data'].startswith('iVBOR')
-print('PASS HTTP handler, key rejection, 10 tools and Fusion PNG')
+print('PASS HTTP handler, key rejection, 13 tools and Fusion PNG')
