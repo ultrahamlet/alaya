@@ -1,4 +1,4 @@
-"""dr_sbcl surface shaders for Alaya.
+"""dr_sbcl surface and volume shaders for Alaya.
 
 CPU: shader cores are loaded at run time (core_table, core_paths, build_core).
 CUDA and Metal: .lisp sources are translated to C and compiled in (header).
@@ -148,6 +148,7 @@ def core_paths(scene):
     paths = []
     bindings = list(scene.shaders.values()) + list(scene.bumps.values())
     bindings += [(entry[0], entry[1]) for entry in scene.displacements.values()]
+    bindings += [(v.source, v.params) for v in scene.volumes.values()]
     for spec in dict.fromkeys(spec for spec, _ in bindings if isinstance(spec, Path)):
         core = spec.with_suffix(".core")
         if not core.is_file():
@@ -172,7 +173,7 @@ def core_paths(scene):
 
 
 def core_table(scene):
-    """drcore.inc: surface, bump and displacement shader bindings by material slot."""
+    """drcore.inc: surface, bump and displacement shader bindings by material slot, then volumes."""
     slots = list(scene.materials)
     lines, rows, bump_rows, displacement_rows = [], [], [], []
     for i, (material, (spec, params)) in enumerate(scene.shaders.items()):
@@ -191,11 +192,18 @@ def core_table(scene):
                             for key, values in params)
         lines.append(f"static const CoreParam displacementParams{i}[] = {{{entries or '{nullptr, 0, {0}}'}}};")
         displacement_rows.append(f'  {{{slots.index(material)}, "{shader_name(spec)}", displacementParams{i}, {len(params)}, {float(amplitude)!r}, {float(lipschitz)!r}}}')
+    volume_rows = ["  {-1, nullptr, nullptr, 0}"]
+    for i, v in enumerate(scene.volumes.values()):
+        entries = ", ".join('{"%s", %d, {%s}}' % (key.upper(), len(values), ", ".join(repr(float(x)) for x in values))
+                            for key, values in v.params)
+        lines.append(f"static const CoreParam volumeParams{i}[] = {{{entries or '{nullptr, 0, {0}}'}}};")
+        volume_rows.append(f'  {{{len(slots)+i}, "{shader_name(v.source)}", volumeParams{i}, {len(v.params)}}}')
+    volume_decl = "static const CoreBump coreVolumes[] = {\n" + ",\n".join(volume_rows) + "\n};\n"
     # Keep the table defined even when a scene has no bump shaders; the CPU
     # host includes it unconditionally.
     bump_decl = "static const CoreBump coreBumps[] = {\n" + (",\n".join(bump_rows) if bump_rows else "  {-1, nullptr, nullptr, 0}") + "\n};\n"
     displacement_decl = "static const CoreDisplacement coreDisplacements[] = {\n" + (",\n".join(displacement_rows) if displacement_rows else "  {-1, nullptr, nullptr, 0, 0, 0}") + "\n};\n"
-    return "\n".join(lines) + "\nstatic const CoreMaterial coreMaterials[] = {\n" + ",\n".join(rows) + "\n};\n" + bump_decl + displacement_decl
+    return "\n".join(lines) + "\nstatic const CoreMaterial coreMaterials[] = {\n" + ",\n".join(rows) + "\n};\n" + bump_decl + displacement_decl + volume_decl
 
 
 def build_core(out, items):
@@ -234,15 +242,19 @@ def translate(files):
     return result
 
 
-def rewrite(name, code):
+def rewrite(name, code, kind="surface"):
     """Keep the shader's functions and point them at Alaya's runtime."""
-    if f'char *_key_{name} ()\n{{\nreturn "surface";' not in code:
-        raise ValueError(f"{name}: only :surface shaders are supported")
+    if f'char *_key_{name} ()\n{{\nreturn "{kind}";' not in code:
+        raise ValueError(f"{name}: expected a :{kind} shader here")
     symbols = re.search(rf'_sym_{name} \(\)\s*{{\s*return "([^"]*)"', code).group(1).split()
     classes = re.search(rf'_cls_{name} \(\)\s*{{\s*return "([^"]*)"', code).group(1).split()
     if len(symbols) > MAX_ARGS or any(c not in ("f", "p", "c") for c in classes):
         raise ValueError(f"{name}: up to {MAX_ARGS} float, point or color parameters are supported")
     body = code[code.index(f"void _init_{name} ()"):]
+    if kind == "volume":
+        body = body.replace("sgv->volumeArgs", "sgv->surfaceArgs")
+        if re.search(r"\b(?:lightsel|diffuse|specular|phong)_\(", body):
+            raise ValueError(f"{name}: a volume shader cannot look at lights; the renderer lights the volume")
     body = body.replace(f"void _init_{name} ()", "FN void init(Context *sgv)", 1)
     body = body.replace(f"void _shader_{name} ()", "FN void shade(Context *sgv)", 1)
     body = re.sub(r"\(\*stf\.(\w+)\)\s*\(\s*\)", r"\1_(sgv)", body)
@@ -260,16 +272,21 @@ def metal_body(name, body):
 
 
 def header(scene, *, metal=False):
-    """C++ for every shader the scene's materials use."""
+    """C++ for every shader the scene's materials and volumes use."""
     slots = list(scene.materials)
     resolved = {material: (source_file(spec), params) for material, (spec, params) in scene.shaders.items()}
-    used = sorted({entry[0] for entry in resolved.values()})
+    volumes = {name: (source_file(v.source), v.params) for name, v in scene.volumes.items()}
+    used = sorted({entry[0] for entry in [*resolved.values(), *volumes.values()]})
+    clash = {entry[0] for entry in resolved.values()} & {entry[0] for entry in volumes.values()}
+    if clash:
+        raise ValueError(f"{clash.pop().name} is used as a material and as a volume")
     translated = translate(used)
     ids, args, lines = {}, {}, []
     for index, file in enumerate(used):
         name, code = translated[file]
         ids[file] = index
-        args[file], body = rewrite(name, code)
+        kind = "volume" if any(file == entry[0] for entry in volumes.values()) else "surface"
+        args[file], body = rewrite(name, code, kind)
         if metal:
             body = metal_body(name, body)
         lines.append(f"namespace shader{index} {{  // {file.name}\n{body}\n}}")
@@ -279,8 +296,16 @@ def header(scene, *, metal=False):
     lines.append("    default: return -1;\n  }\n}")
     lines.append("FN void run(int slot, LOCAL Context *sgv) {\n  switch (slot) {")
     param_store = "store" if metal else "surfaceArgs"
-    for material, (file, params) in resolved.items():
-        lines.append(f"    case {slots.index(material)}: {{\n      shader{ids[file]}::init(sgv);")
+    bound = [(slots.index(material), material, *entry) for material, entry in resolved.items()]
+    if volumes:
+        # Surface shaders reach volumes through their shadow rays. In one function that would be recursion.
+        bound += [None, *((len(slots)+i, name, *entry) for i, (name, entry) in enumerate(volumes.items()))]
+    for entry in bound:
+        if entry is None:
+            lines.append("    default: break;\n  }\n}\nFN void runVolume(int slot, LOCAL Context *sgv) {\n  switch (slot) {")
+            continue
+        slot, material, file, params = entry
+        lines.append(f"    case {slot}: {{\n      shader{ids[file]}::init(sgv);")
         order = list(args[file])
         own, scale, axes = split_params(material, params)
         for key, values in own:

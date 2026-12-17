@@ -75,6 +75,8 @@ struct Hit {
   float dist;
   float u, v;     // barycentric weights of e and f at the hit point
 };
+// A box filled by a DR :volume shader. slot selects the shader.
+struct VolumeBox { F lo, hi, ambient; float g; int slot; };
 #if defined(ALAYA_LISP_CORE)
 namespace drl {
 float displacement(int slot,F p);
@@ -330,7 +332,7 @@ FN F outwardNormal(Scene g, Hit hit, F p) {
 }
 
 // Light reaching o along l. Glass tints shadow rays but does not bend them.
-FN F shadowThrough(Scene g, F o, F l, float end) {
+FN F solidThrough(Scene g, F o, F l, float end) {
   Hit h = intersectScene(g, o, l, end, true);
   if (h.index < 0) return {1, 1, 1};
   if (glassMaterial(g, h).ior <= 0) return {0, 0, 0};
@@ -347,9 +349,25 @@ FN F shadowThrough(Scene g, F o, F l, float end) {
   }
   return {0, 0, 0};
 }
+#ifdef ALAYA_VOLUMES
+#include "scene_volume.hpp"
+#endif
+
+// The same, with the light lost in volumes on the way.
+FN F shadowThrough(Scene g, F o, F l, float end) {
+  F through = solidThrough(g, o, l, end);
+#ifdef ALAYA_VOLUMES
+  if (through.x > 0 || through.y > 0 || through.z > 0) through = through * volumeThrough(o, l, end);
+#endif
+  return through;
+}
 #endif
 #ifdef ALAYA_LISP
 #include "dr_surface.hpp"
+#endif
+#ifdef ALAYA_VOLUMES
+#define ALAYA_VOLUME_SCATTER
+#include "scene_volume.hpp"
 #endif
 FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   F o = cam.eye, energy = {1, 1, 1}, result = {0, 0, 0};
@@ -361,14 +379,17 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
     ground=1.e8f;
 #endif
     Hit hit = intersectScene(g, o, d, ground, false);
+#ifdef ALAYA_VOLUMES
+    scatterVolumes(g, o, d, hit.dist, bounce ? (ALAYA_VOLUME_STEPS + 3) / 4 : ALAYA_VOLUME_STEPS, energy, result, s);
+#endif
     if (bounce == 0 && hit.index < 0) {
       float y = sat(.55f + dp(d, cam.up) * 2.6f);
       F backdrop = F{1.42f, 1.18f, .86f} * (1 - y) + F{.13f, .34f, .66f} * y;
       if (ground > 5000)
-        return backdrop;
+        return result + energy * backdrop;
       F location = o + d * ground;
       float haze = 1 - exp(-dp(location, location) * .0024f);
-      result = backdrop * haze;
+      result = result + energy * backdrop * haze;
       energy = energy * (1 - haze);
       if (haze > .999f)
         return result;

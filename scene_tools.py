@@ -59,6 +59,7 @@ EXAMPLE="""(scene (version 0.3)
 SYNTAX="""World is Z-up; scale is uniform; rotate is XYZ degrees. Every name is unique. Fields by kind:
 material: color, roughness .02-1, metallic 0-1; optional ior (glass, not with shader), shader, bump (no effect on glass; dimpled or bumpy), displacement (SDF and blob only). Shaders are DR names listed by alaya_status; .lisp files are not accepted. shader arguments are (name value); bump and displacement use (param name value). Surface shaders also take (space-scale s).
 light: direction (travel direction) or position, color, intensity. render: height spp depth, optional aspect (width/height .25-4, default .75).
+volume (CPU or CUDA; not together with scene_volumes): a box of fog drawn with surface shaders and object shadows. (volume "fog" (shader "volumetricfog" (density .05)) (min x y z) (max x y z)), optional anisotropy, ambient, steps, shadow-steps.
 object: one of sdf (optional bounding radius, default 9), blob or mesh; sdf and blob need a material. New meshes come from alaya_solid.
 sdf: sphere (radius r); box (half x y z); ellipsoid (radii x y z); torus (major R) (minor r); capsule (a x y z) (b x y z) (radius r); plane (normal x y z) (distance d); all but capsule and plane take (center x y z). Two children: union, intersection, subtract, smooth-union (k r), smooth-subtract (k r). One child: translate (t x y z), rotate (deg x y z), scale (s k), mirror (normal x y z). SDF local axes are Y-up: local (x,y,z) becomes (-x,-z,y).
 blob: metaballs that fuse within one object. ball scale is the influence radius, larger than the visible surface; optional (super x y z) exponents 2-16.
@@ -164,6 +165,7 @@ def check_shaders(g):
     """
     uses=[('surface',m,*v) for m,v in g.shaders.items()]+[('bump',m,*v) for m,v in g.bumps.items()]
     uses+=[('displacement',m,*v[:2]) for m,v in g.displacements.items()]
+    uses+=[('volume',m,v.source,v.params) for m,v in g.volumes.items()]
     if not uses:return
     import dr_lisp
     known=dr_lisp.catalog()
@@ -300,6 +302,7 @@ FIELDS=dict(camera=('from at up fov'.split(),[]),render=('height spp depth aspec
             light=('position direction color intensity'.split(),[]),
             material=('color roughness metallic ior'.split(),'shader bump displacement'.split()),
             object=(PLACE+['radius'],'sdf blob material'.split()),
+            volume=('min max anisotropy ambient steps shadow-steps'.split(),['shader']),
             instance=(PLACE,'source material'.split()),group=(PLACE,['children']))
 
 def patch(src,changes):

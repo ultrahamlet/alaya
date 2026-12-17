@@ -106,6 +106,42 @@ class Blob:
 
 
 @dataclass
+class Volume:
+    """A box of fog, smoke or haze. A DR :volume shader gives its density and colour."""
+    source: object      # .lisp path or a name in the shader core
+    params: list
+    lower: tuple
+    upper: tuple
+    anisotropy: float=.6
+    ambient: tuple=(.04,.06,.11)
+    steps: int=16
+    shadow_steps: int=4
+
+    @classmethod
+    def parse(cls,items,folder):
+        p=prop(items,'shader min max','anisotropy ambient steps shadow-steps')
+        source,*params=p['shader']
+        if not isinstance(source,str) or not re.fullmatch(r'[A-Za-z0-9_./-]+',source):
+            raise ValueError('invalid volume shader name')
+        if source.endswith('.lisp'): source=(folder/source).resolve()
+        params=[(k,[float(x) for x in v]) for k,*v in params]
+        if len({k.lower() for k,_ in params})!=len(params) or any(
+                len(v) not in (1,3) or not all(map(math.isfinite,v)) for _,v in params):
+            raise ValueError('volume shader parameters take one or three finite numbers, once each')
+        v=cls(source,params,xyz(p['min']),xyz(p['max']))
+        if any(a>=b for a,b in zip(v.lower,v.upper)): raise ValueError('volume min must be below max')
+        if 'anisotropy' in p: v.anisotropy=scalar(p['anisotropy'])
+        if 'ambient' in p: v.ambient=xyz(p['ambient'])
+        if 'steps' in p: v.steps=int(one(p['steps']))
+        if 'shadow-steps' in p: v.shadow_steps=int(one(p['shadow-steps']))
+        if not -.95<=v.anisotropy<=.95 or min(v.ambient)<0:
+            raise ValueError('volume anisotropy must be in [-0.95, 0.95] and ambient not negative')
+        if not 1<=v.steps<=256 or not 0<=v.shadow_steps<=64:
+            raise ValueError('volume steps must be in [1, 256] and shadow-steps in [0, 64]')
+        return v
+
+
+@dataclass
 class Graph:
     camera: tuple
     render: Render
@@ -118,6 +154,7 @@ class Graph:
     aspect: float=None  # width / height; None keeps the renderer's 3:4
     bumps: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
     displacements: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
+    volumes: dict=field(default_factory=dict)  # name -> Volume
 
     def flatten(self):
         def visit(name,parent,active):
@@ -160,7 +197,7 @@ class Graph:
 
 
 def read_graph(root,path):
-    mats,lights,nodes,ior,shaders,bumps,displacements={},{},{},{},{},{},{}
+    mats,lights,nodes,ior,shaders,bumps,displacements,volumes={},{},{},{},{},{},{},{}
     aspect=None
     cam=cfg=None
     for kind,*parts in root[2:]:
@@ -183,7 +220,7 @@ def read_graph(root,path):
                 raise ValueError('render limits')
             continue
         name,*items=parts
-        if not isinstance(name,str) or not name or name in mats or name in lights or name in nodes:
+        if not isinstance(name,str) or not name or name in mats or name in lights or name in nodes or name in volumes:
             raise ValueError('invalid or duplicate name')
         if kind=='material':
             p=prop(items,'color roughness metallic','ior shader bump displacement')
@@ -256,6 +293,9 @@ def read_graph(root,path):
             if min(c)<0 or i<0 or (key=='direction' and not dot(v,v)):
                 raise ValueError('invalid light')
             lights[name]=key,v,c,i
+        elif kind=='volume':
+            if len(volumes)==8: raise ValueError('at most 8 volumes')
+            volumes[name]=Volume.parse(items,path.parent)
         elif kind in ('object','instance','group'):
             required={'instance':'source','group':'children','object':''}[kind]
             opt={'instance':'material','group':'','object':'material sdf mesh radius blob blob-bulk'}[kind]
@@ -285,7 +325,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -322,6 +362,11 @@ def write_graph(g,path):
         lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass}{bump}{displacement})')
     for name,(k,a,c,i) in g.lights.items():
         lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')
+    for name,f in g.volumes.items():
+        source=quote(os.path.relpath(f.source,path.parent) if isinstance(f.source,Path) else f.source)
+        values=''.join(f' ({k} {v(x)})' for k,x in f.params)
+        lines.append(f'  (volume {quote(name)} (shader {source}{values}) (min {v(f.lower)}) (max {v(f.upper)})'
+                     f' (anisotropy {f.anisotropy}) (ambient {v(f.ambient)}) (steps {f.steps}) (shadow-steps {f.shadow_steps}))')
     for name,(kind,(pos,deg,s,mat,data)) in g.nodes.items():
         line=f'  ({kind} {quote(name)} (offset {v(pos)}) (rotate {v(deg)}) (scale {s})'
         if mat: line+=f' (material {quote(mat)})'
@@ -341,9 +386,24 @@ def write_graph(g,path):
     path.write_text('\n'.join(lines)+'\n)\n')
 
 
+def volume_code(g,vec,num):
+    """C++ table of the volumes, shared by the CPU and the GPU. Shader slots follow the materials."""
+    if not g.volumes: return ''
+    v=list(g.volumes.values())
+    lines=[f'#define ALAYA_VOLUMES {len(v)}',
+           f'#define ALAYA_VOLUME_STEPS {max(x.steps for x in v)}',
+           f'#define ALAYA_VOLUME_SHADOW_STEPS {max(x.shadow_steps for x in v)}',
+           'FN VolumeBox volumeBox(int i){switch(i){']
+    for i,x in enumerate(v):
+        lines.append(f'case {i}:return VolumeBox{{{vec(x.lower)},{vec(x.upper)},{vec(x.ambient)},'
+                     f'{num(x.anisotropy)},{len(g.materials)+i}}};')
+    return '\n'.join(lines+['default:return VolumeBox{};}}'])+'\n'
+
+
 def compile_graph(g,generate,vec,num):
     """Generate only validated numeric literals. Pass paths as separate argv entries."""
     lines=['#define ALAYA_GRAPH 1']
+    if g.volumes: lines.append(volume_code(g,vec,num))
     if g.aspect: lines.append('#define ALAYA_ASPECT '+num(g.aspect))
     meshes,fields,assets=[],[],{}
     def table(typ,name,rows):

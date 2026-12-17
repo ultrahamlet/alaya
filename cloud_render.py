@@ -306,6 +306,8 @@ def main():
     scene = read_scene(args.scene)
     if not isinstance(scene, Graph):
         parser.error("expected an Alaya scene graph")
+    if scene.volumes:
+        parser.error("render a scene with (volume ...) entries with ./alaya SCENE OUT, not with clouds")
     height = scene.render.height if args.height is None else args.height
     spp = scene.render.spp if args.spp is None else args.spp
     if not (32 <= height <= 2160 and 1 <= spp <= 128):

@@ -284,4 +284,22 @@ FN Shade shade(LOCAL const Scene &g, F eye, int slot, F p, F n, F d, F color, fl
   }
   return out;
 }
+
+#ifdef ALAYA_VOLUMES
+// Density per unit length of a :volume shader at p. v is 0 on the faces of its
+// box and 1 in the middle, u is the height in the box. The shader sets t, Cl
+// (scattering colour) and Ci (emission).
+FN float volumeAt(int slot, F p, float inside, float height, LOCAL F &albedo, LOCAL F &emission) {
+  Context c = {};
+  for (int i = 0; i < 32; i++) c.surfaceArgs[i] = c.store[i];
+  put(c.P, p); put(c.Pg, p); put(c.Po, p);
+  fill(c.Cl, 1); fill(c.Oi, 1);
+  c.u = height; c.v = inside;
+  c.pi = 3.14159265f; c.ncomps = 3; c.enter = 1; c.alpha = 1;
+  runVolume(slot, &c);
+  albedo = safe(c.Cl, 1);
+  emission = safe(c.Ci, 1e4f);
+  return c.t > 0 ? fmin(c.t, 1e4f) : 0.f;
+}
+#endif
 }

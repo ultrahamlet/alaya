@@ -53,6 +53,32 @@ CPUは任意の変位シェーダー、CUDAとMetalは `waterwave` だけに対�
 高速な交差判定と全域スキャン参照版の比較は `python3 verify_displacement.py` で実行できます。
 GPUとCPUの画像の比較は `python3 test_displacement_gpu.py metal` (または `cuda`、GPUなしなら `reference`) で実行できます。
 
+## シーンの中の霧・霞 `(volume ...)` — 物の影が光の筋になる
+
+`:volume` シェーダーを、サーフェスシェーダーと同じ絵の中で使います。CPU と CUDA に対応します。
+
+```lisp
+(volume "mist" (shader "enohaze.lisp" (density .02) (falloff 7))
+  (min -10 -10 -1) (max 10 10 5)                    ; 霧のある範囲 (箱)
+  (anisotropy .6) (ambient .04 .06 .11) (steps 16) (shadow-steps 4))
+```
+
+```sh
+BACKEND=cuda ./alaya examples/enoden/Shafts.alaya build/Shafts.png   # 窓から差す光
+python3 test_volume.py cuda                                          # 検査 (CPU と CUDA の比較)
+```
+
+- 視線上の各点から全部のライトへ影の光線を飛ばすので、物の影が霧に落ちます。ガラスを通った光には色が付きます。
+- 霧は、床や壁に届く光も弱めます。映り込みと間接光の経路にも効きます。
+- シェーダーは `t` に 1 単位長さあたりの濃さ、`Cl` に散乱の色、`Ci` に自分で光る色を書きます。
+  `v` は箱の面で 0、中央で 1、`u` は箱の中の高さ (0–1) です。ライトを調べる関数は使えません。
+- `anisotropy` は光源の方向を見たときの明るさの偏り (-0.95–0.95、0 は均等)、`ambient` は影の中の霧の明るさです。
+- `steps` は視線上の点の数、`shadow-steps` は霧自身の影の細かさ (0 で計算しない) です。
+  時間はおよそ「`steps` × ライトの数」に比例します。薄い霞は `steps` を減らし `spp` を増やす方が速く済みます。
+- 複数置けます (8 個まで)。その場合の `steps` と `shadow-steps` は最大の値を全部に使います。
+- 光の散乱は 1 回分の計算です。厚い雲の内側で光が回り込む明るさは、`ambient` か下の `./alaya clouds` で補います。
+- Metal は未対応です。`./alaya clouds` の JSON とは別の機能で、1 つのシーンで同時には使えません。
+
 ## ボリュームシェーダー (雲、煙、炎)
 
 デフォルトはCPUです。`./alaya clouds` の DR ボリュームは、ビルド済みのコアを読み込みます。

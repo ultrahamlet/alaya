@@ -51,9 +51,12 @@ struct HostState {
     for (int i = 0; i < DR_MAX_SURF_ARGS; i++) args[i] = storage[i];
     globals.surfaceArgs = args;
     globals.displacementArgs = args;
+    globals.volumeArgs = args;
   }
 };
 static thread_local HostState host;
+// A surface shader reaches volumes through its shadow rays while it still uses host.
+static thread_local HostState volumeHost;
 
 struct In {   // double[3] from the core -> float[3] for the shared runtime
   Float v[3];
@@ -236,6 +239,8 @@ inline void load(const char *paths) {
     if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, m.scale, m.axes, "surface", loadedShaders);
   for (const CoreBump &m : coreBumps)
     if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, 1., nullptr, "bump", loadedBumps);
+  for (const CoreBump &m : coreVolumes)   // slots after the materials
+    if (m.slot >= 0) loadEntry(m.slot, m.shader, m.params, m.count, 1., nullptr, "volume", loadedShaders);
   for (const CoreDisplacement &m : coreDisplacements) {
     if (m.slot < 0) continue;
     const string name=m.shader;
@@ -299,6 +304,27 @@ inline void run(int slot, Context *c) {
   entry.run();
   sqm_dr_sgv_set(previous);
   for (int k = 0; k < 3; k++) c->Ci[k] = Float(g.Ci[k]);
+}
+
+inline void runVolume(int slot, Context *c) {
+  const Loaded &entry = loadedShaders[slot];
+  HostState &h = volumeHost;
+  DRSGV &g = h.globals;
+  Context *outer = host.context;   // the shader table finds its context there
+  host.context = c;
+  give(g.P, c->P); give(g.Pg, c->Pg); give(g.Po, c->Po); give(g.Cl, c->Cl); give(g.Ci, c->Ci); give(g.Oi, c->Oi);
+  g.u = c->u; g.v = c->v; g.s = 0; g.t = 0;
+  g.pi = 3.141592653589793; g.ncomps = 3; g.enter = 1; g.alpha = 1;
+  DRSGV *previous = sqm_dr_sgv_get();
+  sqm_dr_sgv_set(&g);
+  entry.init();
+  for (int i = 0; i < entry.count; i++)
+    for (int k = 0; k < entry.params[i].size; k++) h.args[entry.index[i]][k] = entry.params[i].value[k];
+  entry.run();
+  sqm_dr_sgv_set(previous);
+  host.context = outer;
+  for (int k = 0; k < 3; k++) { c->Ci[k] = Float(g.Ci[k]); c->Cl[k] = Float(g.Cl[k]); }
+  c->t = Float(g.t);
 }
 
 inline bool bumpFor(int slot) { return slot>=0 && size_t(slot)<loadedBumps.size() && loadedBumps[slot].run; }

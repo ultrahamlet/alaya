@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from graph import Blob, Bulk, Graph, Transform
+from graph import Blob, Bulk, Graph, Transform, volume_code
 
 ROOT=Path(__file__).resolve().parent
 
@@ -20,6 +20,7 @@ def device_code(scene, generate, vec, num):
     dispatch=[]
     if graph:
         lines.append('#define D_GRAPH 1')
+        if scene.volumes: lines.append(volume_code(scene,vec,num))
         for k,(c,r,m) in scene.materials.items():
             materials.append([vec(c),num(r),num(m),num(scene.ior.get(k,0))])
         for k,v,c,intensity in scene.lights.values():
@@ -108,9 +109,12 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
     lisp=[]
-    shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None))
+    shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None)
+                or getattr(scene,'volumes',None))
     if getattr(scene,'bumps',None) and chosen!='cpu':
         raise ValueError("DR bump shaders currently require the CPU backend")
+    if getattr(scene,'volumes',None) and chosen not in ('cpu','cuda'):
+        raise ValueError('volumes need the CPU or CUDA backend')
     if shaded:
         if chosen not in ('cpu','cuda','metal','reference'):
             raise ValueError('DR shaders need the CPU, CUDA, Metal or reference backend')
