@@ -16,6 +16,7 @@ ap.add_argument('meshes', type=Path); ap.add_argument('out', type=Path)
 ap.add_argument('--height', type=int, default=1080); ap.add_argument('--spp', type=int, default=256)
 ap.add_argument('--depth', type=int, default=5)
 ap.add_argument('--mist', type=float, default=.0035, help='光の筋が出る霞の濃さ (1 m あたり)。0 で無し')
+ap.add_argument('--bodycam', action='store_true', help='lens distortion, slight defocus and film-like grading')
 A = ap.parse_args()
 A.out.mkdir(parents=True, exist_ok=True)
 HERE = Path(__file__).resolve().parent
@@ -199,10 +200,17 @@ aim = cam+10*np.array([math.sin(caz)*math.cos(cel), math.cos(caz)*math.cos(cel),
 D = 14500.; sun = SUN*D+[0, 0, LIFT]
 vec = lambda p: ' '.join(f'{x:.5f}' for x in p)
 lamp = lambda p: vec(L([p])[0]+[0, 0, LIFT])
+FOV, LENS, GRADE = 36, '', ''
+if A.bodycam:
+    FOV = math.degrees(2*math.atan(.965*math.tan(math.radians(18))))  # .965 makes up for the view that the distortion adds
+    LENS = ' (aperture .0016) (focus 19) (distortion .085 .03)'
+    GRADE = '''
+  (grade (auto .2) (exposure .068) (balance .94 1 1.10) (bloom .07) (vignette .16)
+    (saturation 1.12) (fringe .0006) (grain .013) (despeckle 4))'''
 head = f'''; make_crossing.py が書いたシーン。標準の Alaya でそのまま描ける。
 (scene (version 0.2)
-  (camera (from {vec(cam)}) (at {vec(aim)}) (up {math.sin(roll):.6f} 0 {math.cos(roll):.6f}) (fov 36))
-  (render (height {A.height}) (spp {A.spp}) (depth {A.depth}) (aspect 1.7777778))
+  (camera (from {vec(cam)}) (at {vec(aim)}) (up {math.sin(roll):.6f} 0 {math.cos(roll):.6f}) (fov {FOV:.4f}){LENS})
+  (render (height {A.height}) (spp {A.spp}) (depth {A.depth}) (aspect 1.7777778)){GRADE}
   (light "sun" (position {vec(sun)}) (color 1 .58 .277) (intensity {15.5*EXPO*D*D:.1f}))
   (light "headlights" (position {lamp((1.45, 0, 1.26))}) (color 1 .77 .46) (intensity {26*EXPO}))
   (light "signal near" (position {lamp((-4.65, -3.30, 2.40))}) (color 1 .054 .023) (intensity {1.3*EXPO}))

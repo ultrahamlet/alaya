@@ -91,7 +91,8 @@ v0.2 は Z 上向き。カメラと render は各1個、light と描画対象は
 
 | 要素 | 意味 |
 |---|---|
-| camera | from は視点、at は注視点、up は上方向、fov は垂直画角（度）。up と視線は平行にしない |
+| camera | from は視点、at は注視点、up は上方向、fov は垂直画角（度）。up と視線は平行にしない。任意でレンズの指定（後述） |
+| grade | 任意、1個まで。描いたあとの現像（後述） |
 | render | v0.1 と同じ height、spp、depth。縦横比は幅 3 対 高さ 4 |
 | light | direction は光が進む向き。position を指定すると距離の二乗に反比例する点光源。どちらか一方と color、intensity を指定。既存の天空光も有効 |
 | material | color は線形 RGB、roughness は 0.02〜1、metallic は 0〜1 |
@@ -282,3 +283,44 @@ RSS refers to the native renderer on the host, not VRAM. The Mac and CUDA
 hardware checks are `bash Verify7D_Metal.command` and
 `bash Verify7D_CUDA183.command`. The latter uses a new remote folder and
 a conservative 6144 MiB free GPU preflight. The benchmark rejects CPU fallback.
+
+## レンズと現像（v0.2 / v0.3、全バックエンド共通）
+
+```lisp
+(camera (from 0 -20 2) (at 0 0 1) (up 0 0 1) (fov 36)
+  (aperture .05) (focus 19) (distortion .085 .03))
+(grade (auto .2) (exposure .1) (balance .94 1 1.10) (bloom .07) (vignette .16)
+  (saturation 1.12) (fringe .0006) (grain .013) (despeckle 4))
+```
+
+どれも省略できる。省略した効果はかからず、両方とも書かなければ絵は以前と同じになる。
+
+| camera の指定 | 意味 |
+|---|---|
+| aperture | レンズの半径（シーンの長さの単位）。大きいほど、ピントの外がぼける。0 でぼけなし |
+| focus | ピントが合う距離。視線方向に測る。省くと at の点に合う。aperture が必要 |
+| distortion a b | 歪み。画面の中心からの距離 r（画面の高さを 1 とする）を r(1 + a r² + b r⁴) の方向に写す。正で樽形、負で糸巻き形。b は省略可。正の値では写る範囲が広がるので、戻すなら fov を小さくする |
+
+| grade の指定 | 意味 | 効果なし |
+|---|---|---|
+| exposure | 明るさ（段）。1 で 2 倍 | 0 |
+| auto | 自動露出。中央を重く見た平均の明るさをこの値に合わせる。.2 前後が標準。exposure も足される | 0 |
+| balance | 赤・緑・青の倍率 | 1 1 1 |
+| bloom | にじみの割合（0〜1） | 0 |
+| vignette | 周辺減光の強さ | 0 |
+| saturation | 彩度 | 1 |
+| fringe | 色のずれ。赤を広げ、青を縮める割合 | 0 |
+| grain | 粒子の強さ | 0 |
+| despeckle | 周り 3×3 画素の中央値よりこの倍数以上明るい孤立点を消す。4 前後が標準 | 0 |
+
+現像だけを変えるときは、描き直さなくてよい。
+
+```sh
+./alaya SCENE.alaya build/picture.pfm                 # 現像前のデータを書き出す
+./alaya grade SCENE.alaya build/picture.pfm out.png   # grade の値を変えて何度でも
+python3 test_lens.py cuda                             # 検査
+```
+
+`.pfm` は明るさを丸める前の 32 ビット画像で、OpenCV などでも読める。
+`./alaya clouds` にもレンズと現像が効く。動画で auto を使うと、コマごとに明るさが揺れることがある。
+ブラウザの編集画面の速い表示には、レンズも現像も反映されない。

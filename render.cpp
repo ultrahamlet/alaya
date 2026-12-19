@@ -361,6 +361,20 @@ int main(int argc, char **argv) try {
   cerr << chrono::duration<double>(chrono::steady_clock::now() - start).count()
        << " seconds shading\n";
   ofstream f(argv[2], ios::binary);
+  const string target = argv[2];
+  if (target.size() > 4 && target.substr(target.size() - 4) == ".pfm") {
+    // Linear picture for grade.cpp: little-endian floats, bottom row first.
+    f << "PF\n" << W << " " << H << "\n-1.0\n";
+    for (int y = H; y--;)
+      for (int x = 0; x < W; x++) {
+        const F p = rgb[y * W + x];
+        const float v[3] = {p.x / spp, p.y / spp, p.z / spp};
+        if (!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]))
+          throw runtime_error("nonfinite pixel");
+        f.write(reinterpret_cast<const char *>(v), 12);
+      }
+    return !f.flush();
+  }
   f << "P6\n" << W << " " << H << "\n255\n";
   for (auto pixel : rgb)
     for (float x : {pixel.x, pixel.y, pixel.z}) {

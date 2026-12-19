@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 import json, math, os
+from grade import FIELDS as GRADE_FIELDS, Grade
 from scene_ir import shape, Shape, Render
 
 def xyz(v):
@@ -141,6 +142,27 @@ class Volume:
         return v
 
 
+@dataclass(frozen=True)
+class Lens:
+    aperture: float=0.          # lens radius in scene units; 0 keeps everything sharp
+    focus: float=None           # distance along the view axis; None = the point looked at
+    distortion: tuple=(0.,0.)   # positive = barrel
+
+    def __post_init__(self):
+        a,b=self.distortion
+        if not 0<=self.aperture<=1000: raise ValueError('aperture must be in [0, 1000]')
+        if self.focus is not None and not 0<self.focus<=1e8: raise ValueError('focus must be in (0, 1e8]')
+        # The picture must not fold over: r(1+a r^2+b r^4) grows up to the corner at aspect 4.
+        if not (-2<=a<=2 and -2<=b<=2) or any(1+3*a*r+5*b*r*r<=0 for r in (i*4.25/64 for i in range(65))):
+            raise ValueError('distortion is too strong')
+
+    def text(self):
+        out=f' (aperture {self.aperture})' if self.aperture else ''
+        if self.focus is not None: out+=f' (focus {self.focus})'
+        if any(self.distortion): out+=' (distortion {} {})'.format(*self.distortion)
+        return out
+
+
 @dataclass
 class Graph:
     camera: tuple
@@ -155,6 +177,8 @@ class Graph:
     bumps: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
     displacements: dict=field(default_factory=dict)  # material -> (.lisp path, [(param, values)])
     volumes: dict=field(default_factory=dict)  # name -> Volume
+    lens: Lens=Lens()
+    grade: Grade=None  # None: no (grade ...) entry
 
     def flatten(self):
         def visit(name,parent,active):
@@ -199,16 +223,25 @@ class Graph:
 def read_graph(root,path):
     mats,lights,nodes,ior,shaders,bumps,displacements,volumes={},{},{},{},{},{},{},{}
     aspect=None
-    cam=cfg=None
+    cam=cfg=grade=None
+    lens=Lens()
     for kind,*parts in root[2:]:
         if kind=='camera' and cam is None:
-            p=prop(parts,'from at up fov')
+            p=prop(parts,'from at up fov','aperture focus distortion')
             eye,at,up=(xyz(p[k]) for k in ('from','at','up'))
             fov=scalar(p['fov'])
             d=tuple(a-b for a,b in zip(eye,at))
             if not 0<fov<179 or dot(d,d)*dot(up,up)-dot(d,up)**2<1e-12:
                 raise ValueError('invalid camera basis or FOV')
             cam=eye,at,up,fov
+            bend=tuple(map(float,p.get('distortion',(0,))))
+            if len(bend) not in (1,2): raise ValueError('distortion takes one or two numbers')
+            lens=Lens(scalar(p.get('aperture',[0])),scalar(p['focus']) if 'focus' in p else None,(*bend,0.)[:2])
+            if lens.focus is not None and not lens.aperture: raise ValueError('focus needs an aperture')
+            continue
+        if kind=='grade' and grade is None:
+            p=prop(parts,'',' '.join(GRADE_FIELDS))
+            grade=Grade(**{k:xyz(v) if k=='balance' else scalar(v) for k,v in p.items()})
             continue
         if kind=='render' and cfg is None:
             p=prop(parts,'height spp depth','aspect')
@@ -325,7 +358,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -340,8 +373,9 @@ def write_graph(g,path):
     eye,at,up,f=g.camera
     r=g.render
     shape=f' (aspect {g.aspect})' if g.aspect else ''
-    lines=[f'(scene (version {g.version})',f'  (camera (from {v(eye)}) (at {v(at)}) (up {v(up)}) (fov {f}))',
+    lines=[f'(scene (version {g.version})',f'  (camera (from {v(eye)}) (at {v(at)}) (up {v(up)}) (fov {f}){g.lens.text()})',
            f'  (render (height {r.height}) (spp {r.spp}) (depth {r.depth}){shape})']
+    if g.grade: lines.append('  '+g.grade.text())
     for name,(c,b,m) in g.materials.items():
         glass=f' (ior {g.ior[name]})' if name in g.ior else ''
         if name in g.shaders:
@@ -386,6 +420,17 @@ def write_graph(g,path):
     path.write_text('\n'.join(lines)+'\n)\n')
 
 
+def lens_code(g,num):
+    """Lens constants, shared by the CPU and the GPU. Without a lens the renderer is unchanged."""
+    lines=[]
+    if g.lens.aperture:
+        focus=g.lens.focus if g.lens.focus is not None else math.dist(*g.camera[:2])
+        lines+=['#define ALAYA_APERTURE '+num(g.lens.aperture),'#define ALAYA_FOCUS '+num(focus)]
+    if any(g.lens.distortion):
+        lines+=[f'#define ALAYA_DISTORTION_{k} '+num(x) for k,x in zip('AB',g.lens.distortion)]
+    return lines
+
+
 def volume_code(g,vec,num):
     """C++ table of the volumes, shared by the CPU and the GPU. Shader slots follow the materials."""
     if not g.volumes: return ''
@@ -402,7 +447,7 @@ def volume_code(g,vec,num):
 
 def compile_graph(g,generate,vec,num):
     """Generate only validated numeric literals. Pass paths as separate argv entries."""
-    lines=['#define ALAYA_GRAPH 1']
+    lines=['#define ALAYA_GRAPH 1',*lens_code(g,num)]
     if g.volumes: lines.append(volume_code(g,vec,num))
     if g.aspect: lines.append('#define ALAYA_ASPECT '+num(g.aspect))
     meshes,fields,assets=[],[],{}

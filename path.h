@@ -611,6 +611,9 @@ FN F volumeBackground(Scene g, Camera c, F d, LOCAL const Hit &hit, float distan
 #endif
 
 FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
+#ifdef ALAYA_APERTURE
+  const F eye = c.eye;
+#endif
   F sum = {0, 0, 0};
   for (int k = begin; k < end; k++) {
     unsigned s =
@@ -619,7 +622,21 @@ FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
     const float sx=rand01(s), sy=rand01(s);
     float u = ((j % c.w) + sx - .5f * c.w) / c.h;
     float v = .5f - ((j / c.w) + sy) / c.h;
+#ifdef ALAYA_DISTORTION_A
+    // Radius in picture heights: .5 at the middle of the top edge.
+    const float r2 = u * u + v * v;
+    const float bend = 1 + float(ALAYA_DISTORTION_A) * r2 + float(ALAYA_DISTORTION_B) * r2 * r2;
+    u *= bend;
+    v *= bend;
+#endif
     F d = norm(c.right * u + c.up * v - c.front * 2.2f);
+#ifdef ALAYA_APERTURE
+    // Thin lens: rays from a disk meet again on the plane in focus.
+    const F sharp = eye + d * (float(ALAYA_FOCUS) / -dp(d, c.front));
+    const float turn = 6.2831853f * rand01(s), reach = float(ALAYA_APERTURE) * sqrt(rand01(s));
+    c.eye = eye + norm(c.right) * (reach * cos(turn)) + norm(c.up) * (reach * sin(turn));
+    d = norm(sharp - c.eye);
+#endif
 #ifdef ALAYA_CLOUDS
     const Hit hit=intersectScene(g,c.eye,d,1.e8f,false);
 #ifdef ALAYA_HEAT_HAZE

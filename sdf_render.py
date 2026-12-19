@@ -130,8 +130,9 @@ def output(scene,out,backend=None,strict=False):
     if out.suffix=='.alaya':
         write_scene(scene,out)
         return
-    if out.suffix.lower() not in ('.png','.ppm'):
-        raise ValueError('expected .png or .alaya output')
+    suffix=out.suffix.lower()
+    if suffix not in ('.png','.ppm','.pfm'):
+        raise ValueError('expected .png, .ppm, .pfm (linear) or .alaya output')
     if graph:
         code,paths=compile_graph(scene,generate,vec,num)
         c=Camera()
@@ -141,10 +142,15 @@ def output(scene,out,backend=None,strict=False):
         path=Path(tmp)
         (path/'field.inc').write_text(code)
         ppm=path/'image.ppm'
-        args=["-" if graph else scene.mesh or "-",ppm,*map(str,[r.height,r.spp,c.yaw,c.elevation,c.target,c.span,r.depth,0 if graph else scene.sun,1,.85]),*(paths if graph else [])]
+        grade=scene.grade if graph and suffix!='.pfm' else None
+        picture=path/'image.pfm' if grade or suffix=='.pfm' else ppm
+        args=["-" if graph else scene.mesh or "-",picture,*map(str,[r.height,r.spp,c.yaw,c.elevation,c.target,c.span,r.depth,0 if graph else scene.sun,1,.85]),*(paths if graph else [])]
         actual=render(scene,path,args,generate,vec,num,backend,strict)
-        if out.suffix.lower()=='.ppm':
-            out.write_bytes(ppm.read_bytes())
+        if grade:
+            from grade import develop
+            develop(picture,ppm,grade)
+        if suffix!='.png':
+            out.write_bytes((picture if suffix=='.pfm' else ppm).read_bytes())
         else:
             png(ppm,out)
         return actual

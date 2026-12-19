@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from graph import Blob, Bulk, Graph, Transform, volume_code
+from graph import Blob, Bulk, Graph, Transform, lens_code, volume_code
 
 ROOT=Path(__file__).resolve().parent
 
@@ -19,7 +19,7 @@ def device_code(scene, generate, vec, num):
     functions=[]
     dispatch=[]
     if graph:
-        lines.append('#define D_GRAPH 1')
+        lines+=['#define D_GRAPH 1',*lens_code(scene,num)]
         if scene.volumes: lines.append(volume_code(scene,vec,num))
         for k,(c,r,m) in scene.materials.items():
             materials.append([vec(c),num(r),num(m),num(scene.ior.get(k,0))])

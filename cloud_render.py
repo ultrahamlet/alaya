@@ -11,6 +11,7 @@ from pathlib import Path
 
 from accelerator import check_cuda, device_code
 from dr_core import resolve_core
+from grade import develop
 from graph import Graph, compile_graph
 from run import png
 from scene_ir import read_scene
@@ -428,8 +429,11 @@ def main():
                     parser.error("Invalid wind displacement")
                 for axis, speed in enumerate(args.wind):
                     env[f"DR_SHIFT_{axis}"] = str(speed * elapsed * args.scale)
-            subprocess.run([exe, "-", ppm, str(height), str(spp), "0", "0", "0",
+            picture = folder/"image.pfm" if scene.grade else ppm
+            subprocess.run([exe, "-", picture, str(height), str(spp), "0", "0", "0",
                             "0", "0", "0", "1", ".86", *assets], check=True, env=env)
+            if scene.grade:
+                develop(picture, ppm, scene.grade, base=.86, seed=frame)
             target = args.output if args.frames == 1 else args.output.with_name(
                 f"{args.output.stem}_{frame:04d}{args.output.suffix}")
             if target.suffix.lower() == ".ppm":
