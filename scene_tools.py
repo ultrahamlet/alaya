@@ -59,7 +59,7 @@ EXAMPLE="""(scene (version 0.3)
  (group "pair" (children "ball" "ball2") (rotate 0 0 20)))"""
 SYNTAX="""World is Z-up; scale is uniform; rotate is XYZ degrees. Every name is unique. Fields by kind:
 material: color, roughness .02-1, metallic 0-1; optional ior (glass, not with shader), shader, bump (no effect on glass; dimpled or bumpy), displacement (SDF and blob only). Shaders are DR names listed by alaya_status; .lisp files are not accepted. shader arguments are (name value); bump and displacement use (param name value). Surface shaders also take (space-scale s).
-light: direction (travel direction) or position, color, intensity. render: height spp depth, optional aspect (width/height .25-4, default .75).
+light: direction (travel direction) or position, color, intensity. render: height spp depth, optional aspect (width/height .25-4, default .75) and clamp (ceiling on one sample's brightness, e.g. 6; removes white dots near lamps in fog, off by default).
 camera options: (aperture r) lens radius in scene units, blurs what is out of focus; (focus d) distance in focus, default the at point; (distortion a b) bends straight lines, positive = barrel, typically .05-.3.
 grade (optional, one per scene): develops the finished picture, all fields optional: (exposure stops) (auto key) automatic brightness, typically .2; (balance r g b) (bloom 0-1) (vignette v) (saturation 1) (fringe .0006) (grain .013) (despeckle 4).
 volume (CPU or CUDA; not together with scene_volumes): a box of fog drawn with surface shaders and object shadows. (volume "fog" (shader "volumetricfog" (density .05)) (min x y z) (max x y z)), optional anisotropy, ambient, steps, shadow-steps.
@@ -114,7 +114,7 @@ TOOLS=[
  spec('scene_create','Start from a template or supply a complete Alaya v0.3 source. Default Studio. Returns a persistent scene ID. Templates with volumes: MixedValley (clouds, fog, smoke over mountains), Kiln (chimney smoke), Furnace (fire). Add clouds, fog, smoke or fire to any scene with alaya_scene_volumes. To animate, use alaya_animation_create. Not available through MCP: blob-bulk files.\n'+SYNTAX,template=enum('Radio','Fusion','Studio',*VOLUME_TEMPLATES),source=SOURCE),
  spec('scene_read','Read editable scene source with object, material and light names. To recover earlier IDs omit id for a recent list.',id=ID),
  spec('scene_edit','Fork id. Send changes or full replacement source. Use the returned id. Each change names a target (object, instance, group, material or light name, or camera, render or grade), a field, and exactly one of: values (1-3 numbers), expression (the whole field in scene syntax) or remove=true (optional fields). '
-  'Number fields: camera from at up fov aperture focus distortion; grade exposure auto balance bloom vignette saturation fringe grain despeckle; render height spp depth aspect; light position direction color intensity; material color roughness metallic ior; object, instance and group offset rotate scale; sdf object radius. '
+  'Number fields: camera from at up fov aperture focus distortion; grade exposure auto balance bloom vignette saturation fringe grain despeckle; render height spp depth aspect clamp; light position direction color intensity; material color roughness metallic ior; object, instance and group offset rotate scale; sdf object radius. '
   'Expression fields: material shader bump displacement; object sdf blob material; instance source material; group children. '
   'Example: {"target":"enamel","field":"shader","expression":"(shader \\"wood\\" (ring-scale 14))"}. Syntax is in alaya_scene_create. To add or delete an object, light or material send source.', ['id'],id=ID,source=SOURCE,changes=dict(type='array',items=EDIT,minItems=1,maxItems=40)),
  spec('solid','Fork id. Add or replace one named mesh using Sculta-Pipe, e.g. part = box(2,1,1) | bevel(vertical,0.1,segs=3). Existing mesh available as load("input.obj",yup=false). New objects start at the origin.', ['id','name','code'],id=ID,name=NAME,code=dict(type='string',minLength=1,maxLength=8192),material=NAME),
@@ -301,7 +301,7 @@ def save(src,assets,parent=None,volumes=None):
 
 # Number fields, then fields given as an expression.
 PLACE='offset rotate scale'.split()
-FIELDS=dict(camera=('from at up fov aperture focus distortion'.split(),[]),grade=(GRADE_FIELDS,[]),render=('height spp depth aspect'.split(),[]),
+FIELDS=dict(camera=('from at up fov aperture focus distortion'.split(),[]),grade=(GRADE_FIELDS,[]),render=('height spp depth aspect clamp'.split(),[]),
             light=('position direction color intensity'.split(),[]),
             material=('color roughness metallic ior'.split(),'shader bump displacement'.split()),
             object=(PLACE+['radius'],'sdf blob material'.split()),
@@ -331,7 +331,7 @@ def patch(src,changes):
         else:
             v=change['values']
             if key in other:raise ValueError(f'{key} needs an expression')
-            if node[0]=='render' and key!='aspect' and any(int(x)!=x for x in v):raise ValueError('integer render setting required')
+            if node[0]=='render' and key not in ('aspect','clamp') and any(int(x)!=x for x in v):raise ValueError('integer render setting required')
             part=[key,*(str(int(x) if int(x)==x else x) for x in v)]
         # A light has one of position or direction, and an object one kind of geometry.
         drop={key}

@@ -179,6 +179,7 @@ class Graph:
     volumes: dict=field(default_factory=dict)  # name -> Volume
     lens: Lens=Lens()
     grade: Grade=None  # None: no (grade ...) entry
+    clamp: float=None  # ceiling on one sample's brightest channel; None = no ceiling
 
     def flatten(self):
         def visit(name,parent,active):
@@ -223,6 +224,7 @@ class Graph:
 def read_graph(root,path):
     mats,lights,nodes,ior,shaders,bumps,displacements,volumes={},{},{},{},{},{},{},{}
     aspect=None
+    clamp=None
     cam=cfg=grade=None
     lens=Lens()
     for kind,*parts in root[2:]:
@@ -244,10 +246,13 @@ def read_graph(root,path):
             grade=Grade(**{k:xyz(v) if k=='balance' else scalar(v) for k,v in p.items()})
             continue
         if kind=='render' and cfg is None:
-            p=prop(parts,'height spp depth','aspect')
+            p=prop(parts,'height spp depth','aspect clamp')
             if 'aspect' in p:
                 aspect=scalar(p.pop('aspect'))
                 if not .25<=aspect<=4: raise ValueError('aspect must be in [0.25, 4]')
+            if 'clamp' in p:
+                clamp=scalar(p.pop('clamp'))
+                if not 0<clamp<=1e6: raise ValueError('clamp must be in (0, 1e6]')
             cfg=Render(**{k:int(one(v)) for k,v in p.items()})
             if not (32<=cfg.height<=4096 and 1<=cfg.spp<=4096 and 0<=cfg.depth<=12):
                 raise ValueError('render limits')
@@ -358,7 +363,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade,clamp)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
     return graph
@@ -372,7 +377,7 @@ def write_graph(g,path):
         return str(t)
     eye,at,up,f=g.camera
     r=g.render
-    shape=f' (aspect {g.aspect})' if g.aspect else ''
+    shape=(f' (aspect {g.aspect})' if g.aspect else '')+(f' (clamp {g.clamp})' if g.clamp else '')
     lines=[f'(scene (version {g.version})',f'  (camera (from {v(eye)}) (at {v(at)}) (up {v(up)}) (fov {f}){g.lens.text()})',
            f'  (render (height {r.height}) (spp {r.spp}) (depth {r.depth}){shape})']
     if g.grade: lines.append('  '+g.grade.text())
@@ -421,13 +426,14 @@ def write_graph(g,path):
 
 
 def lens_code(g,num):
-    """Lens constants, shared by the CPU and the GPU. Without a lens the renderer is unchanged."""
+    """Lens and sample-ceiling constants, shared by the CPU and the GPU. Without them the renderer is unchanged."""
     lines=[]
     if g.lens.aperture:
         focus=g.lens.focus if g.lens.focus is not None else math.dist(*g.camera[:2])
         lines+=['#define ALAYA_APERTURE '+num(g.lens.aperture),'#define ALAYA_FOCUS '+num(focus)]
     if any(g.lens.distortion):
         lines+=[f'#define ALAYA_DISTORTION_{k} '+num(x) for k,x in zip('AB',g.lens.distortion)]
+    if g.clamp: lines.append('#define ALAYA_CLAMP '+num(g.clamp))  # here so that the CPU and the device both get it
     return lines
 
 

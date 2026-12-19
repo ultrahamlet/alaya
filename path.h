@@ -610,6 +610,16 @@ FN F volumeBackground(Scene g, Camera c, F d, LOCAL const Hit &hit, float distan
 }
 #endif
 
+// (render (clamp x)): scale down a sample whose brightest channel is above x, keeping its colour.
+// Near a point light inside a volume a few samples are thousands of times brighter than the rest
+// and stay as white dots; this trades them for a slightly darker mean. NaN samples become black.
+FN F clampSample(F s) {
+#ifdef ALAYA_CLAMP
+  const float top = float(ALAYA_CLAMP), m = fmaxf(s.x, fmaxf(s.y, s.z));
+  if (!(m <= top)) s = m > 0 ? s * (top / m) : F{0, 0, 0};
+#endif
+  return s;
+}
 FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
 #ifdef ALAYA_APERTURE
   const F eye = c.eye;
@@ -648,18 +658,18 @@ FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
       const Hit backHit = intersectScene(g,backCamera.eye,refracted,1.e8f,false);
       const F back = volumeBackground(g,backCamera,refracted,backHit,split,s);
       const F behindHeat = cloud::composite(back,backCamera.eye,refracted,backHit.dist);
-      sum = sum+cloud::composite(behindHeat,c.eye,d,split);
+      sum = sum+clampSample(cloud::composite(behindHeat,c.eye,d,split));
       continue;
     }
 #endif
     const F base = volumeBackground(g,c,d,hit,0,s);
-    sum=sum+cloud::composite(base,c.eye,d,hit.dist
+    sum=sum+clampSample(cloud::composite(base,c.eye,d,hit.dist
 #ifdef ALAYA_CLOUD_GRID_DEVICE
                              ,g.cloudDensity,g.cloudSunlight,g.cloudTint
 #endif
-                             );
+                             ));
 #else
-    sum = sum + pathSample(g, c, d, s);
+    sum = sum + clampSample(pathSample(g, c, d, s));
 #endif
   }
   return sum;
