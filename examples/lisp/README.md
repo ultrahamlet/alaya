@@ -77,3 +77,24 @@ python3 test_metal_dr.py reference
   ガラスは材質の `(ior 1.5)` を使ってください。
 - `:displacement`、`:light` シェーダーは使えません。`:volume` は `./alaya clouds` で使います。
 - 座標変換はすべてワールド座標です。メッシュの UV はありません。
+
+## 霧の夜の路地のシェーダー (kr*.lisp)
+
+写真 1 枚から起こした夜の路地のシーンで使った 7 本。どれも単体で材質に指定できる。
+`examples/enoden` のシェーダーと同じ作りで、光の計算は共通。
+
+| ファイル | 内容 | 主な引数 |
+|---|---|---|
+| `krasphalt.lisp` | 濡れた古いアスファルト。`enoasphalt.lisp` に濡れと路面標示を足したもの | `wet`、`crack`、`gator`、`oil`、`paint` / `wear`、`marks` |
+| `krsiding.lisp` | 金属サイディングの外壁。板の継ぎ目、雨だれ、泥はね、色あせた看板の跡 | 冒頭のコメントを参照 |
+| `krposter.lisp` | 貼り紙で埋まった壁。板 1 枚に貼る | `origin`、`u-axis`、`sheet-w`、`sheet-h`、`gap`、`fill`、`torn`、`fade`、`seed` |
+| `krroom.lisp` | 夜、灯りのついた部屋の窓。カーテン、天井灯、家具の影が窓ごとに変わる | `origin`、`u-axis`、`pane`、`width`、`height`、`storey`、`lit`、`on`、`power`、`cap` |
+| `krlamp.lisp` | LED の灯具、発光する看板や窓。跳ね返った光で見たときの明るさに上限がある | `lens`、`glow`、`power`、`hot`、`cap` |
+| `krnight.lisp` | 街明かりを含んだ霧の夜空 (空のドームに貼る) | `gain` |
+| `krmist.lisp` | 濃淡のある霧 (`(volume ..)` 用)。流れの向き、伸び、地面近くの層 | `density`、`base`、`falloff`、`wisp`、`wisp-size`、`flow`、`stretch`、`low`、`low-height` |
+
+`krasphalt.lisp` の `marks 1` は、路側線 (道 2 本ぶん、各 2 本)、分かれ目を回る曲線、停止線を、舗装の面そのものに描く。
+位置はワールドの xy で与える (`ra-o` `ra-d` `ra-c` `ra-s`、`rb-*`、`tip-a` `tip-b` `tip-c`、`stop-a` `stop-b` `stop-w`)。
+`marks 0` (既定) では何も描かない。文字の標示はシェーダーでは描けないので、文字の形の面に `(paint 1)` を貼る。
+
+確認したのは CUDA だけで、CPU と Metal では試していない。
