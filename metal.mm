@@ -42,12 +42,32 @@ static NSString *metalSource() {
                                                    encoding:NSUTF8StringEncoding error:&err];
   if (!cloud || !cloudScene) throw runtime_error("Missing Metal cloud source");
   cloud = [cloud stringByReplacingOccurrencesOfString:@"#include \"cloud_device.inc\"" withString:cloudScene];
+#ifdef ALAYA_MV_GPU
+  src = [@"#define ALAYA_MV_GPU 1\n" stringByAppendingString:src];
+#endif
+#ifdef ALAYA_MV_GPU
+  NSString *multi = [NSString stringWithContentsOfFile:@"multi_volume.hpp"
+                                              encoding:NSUTF8StringEncoding error:&err];
+  if (!multi) throw runtime_error("multi_volume.hpp missing");
+  multi = [multi stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
+  cloud = [cloud stringByReplacingOccurrencesOfString:@"#include \"multi_volume.hpp\"" withString:multi];
+  NSString *heat = [NSString stringWithContentsOfFile:@"heat_haze.hpp"
+                                             encoding:NSUTF8StringEncoding error:&err];
+  if (!heat) throw runtime_error("heat_haze.hpp missing");
+  heat = [heat stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
+  cloud = [cloud stringByReplacingOccurrencesOfString:@"#include \"heat_haze.hpp\"" withString:heat];
+#endif
   src = [@"#define ALAYA_CLOUDS 1\n#define ALAYA_CLOUD_GRID_DEVICE 1\n" stringByAppendingString:
       [src stringByReplacingOccurrencesOfString:@"#include \"cloud_volume.hpp\"" withString:cloud]];
 #endif
 #ifdef ALAYA_WAVE_BATCH
   src = [@"#define ALAYA_WAVE_BATCH 1\n" stringByAppendingString:src];
 #endif
+  // Metal compiles from source text, so the volume code is pasted in place of its includes.
+  NSString *volumeCode = [NSString stringWithContentsOfFile:@"scene_volume.hpp"
+                                                   encoding:NSUTF8StringEncoding error:&err];
+  if (volumeCode)
+    src = [src stringByReplacingOccurrencesOfString:@"#include \"scene_volume.hpp\"" withString:volumeCode];
   return [src stringByAppendingString:
                  @"\nkernel void alaya(device const Primitive* t "
                  @"[[buffer(0)]],device const Bounds* b "
@@ -58,6 +78,15 @@ static NSString *metalSource() {
 #ifdef ALAYA_METAL_CLOUD
                  @"device const float* density [[buffer(8)]],device const float* sunlight [[buffer(9)]],"
                  @"constant F& tint [[buffer(10)]],"
+#ifndef ALAYA_MV_GPU
+                 @"device const F* emission [[buffer(11)]],constant int& emissionOn [[buffer(12)]],"
+#endif
+#ifdef ALAYA_MV_GPU
+                 @"device const F* emission [[buffer(11)]],device const F* scatter [[buffer(12)]],"
+                 @"device const VolumeLayer* layers [[buffer(13)]],device const VolumeLight* lights [[buffer(14)]],"
+                 @"constant int& lightCount [[buffer(15)]],device const float* haze [[buffer(16)]],"
+                 @"constant F& heatShift [[buffer(17)]],"
+#endif
 #endif
 #ifdef ALAYA_WAVE_BATCH
                  @"constant WaveFrame& wave [[buffer(8)]],"
@@ -73,6 +102,12 @@ static NSString *metalSource() {
 #endif
 #ifdef ALAYA_METAL_CLOUD
                  @",density,sunlight,tint"
+#ifndef ALAYA_MV_GPU
+                 @",emission,emissionOn"
+#endif
+#ifdef ALAYA_MV_GPU
+                 @",emission,scatter,layers,lights,haze,heatShift,lightCount"
+#endif
 #endif
                  @"};F "
                  @"val=renderPixel(g,c,int(j),start,min(start+4,c.spp));if("
@@ -83,6 +118,12 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
             vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids
 #ifdef ALAYA_METAL_CLOUD
             ,const vector<float>& density,const vector<float>& sunlight,F tint
+#ifndef ALAYA_MV_GPU
+            ,const vector<F>& emission,int emissionOn
+#endif
+#ifdef ALAYA_MV_GPU
+            ,const vector<F>& emission,const vector<F>& scatter,const vector<VolumeLayer>& layers,const vector<VolumeLight>& lights,const vector<float>& haze,F heatShift
+#endif
 #endif
             ) {
   @autoreleasepool {
@@ -120,6 +161,29 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     id<MTLBuffer> cloudSunlight = [dev newBufferWithBytes:sunlight.data()
         length:sunlight.size()*sizeof(float) options:MTLResourceStorageModeShared];
     if (!cloudDensity || !cloudSunlight) throw runtime_error("Metal cloud buffer allocation");
+#ifndef ALAYA_MV_GPU
+    id<MTLBuffer> emissionBuf = [dev newBufferWithBytes:emission.data()
+        length:emission.size()*sizeof(F) options:MTLResourceStorageModeShared];
+    if (!emissionBuf) throw runtime_error("Metal emission buffer allocation");
+#endif
+#ifdef ALAYA_MV_GPU
+    vector<VolumeLight> lightData = lights;
+    if (lightData.empty()) lightData.push_back({});
+    int lightCount = int(lights.size());
+    id<MTLBuffer> emissionBuf = [dev newBufferWithBytes:emission.data()
+        length:emission.size()*sizeof(F) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> scatterBuf = [dev newBufferWithBytes:scatter.data()
+        length:scatter.size()*sizeof(F) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> layerBuf = [dev newBufferWithBytes:layers.data()
+        length:layers.size()*sizeof(VolumeLayer) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> lightBuf = [dev newBufferWithBytes:lightData.data()
+        length:lightData.size()*sizeof(VolumeLight) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> hazeBuf = [dev newBufferWithBytes:haze.data()
+        length:haze.size()*sizeof(float) options:MTLResourceStorageModeShared];
+    if (!hazeBuf) throw runtime_error("Metal haze buffer allocation");
+    if (!emissionBuf || !scatterBuf || !layerBuf || !lightBuf)
+      throw runtime_error("Metal volume buffer allocation");
+#endif
 #endif
 #ifdef ALAYA_WAVE_BATCH
     WaveBatch batch;
@@ -144,6 +208,19 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
         [enc setBuffer:cloudDensity offset:0 atIndex:8];
         [enc setBuffer:cloudSunlight offset:0 atIndex:9];
         [enc setBytes:&tint length:sizeof(tint) atIndex:10];
+#ifndef ALAYA_MV_GPU
+        [enc setBuffer:emissionBuf offset:0 atIndex:11];
+        [enc setBytes:&emissionOn length:sizeof(emissionOn) atIndex:12];
+#endif
+#ifdef ALAYA_MV_GPU
+        [enc setBuffer:emissionBuf offset:0 atIndex:11];
+        [enc setBuffer:scatterBuf offset:0 atIndex:12];
+        [enc setBuffer:layerBuf offset:0 atIndex:13];
+        [enc setBuffer:lightBuf offset:0 atIndex:14];
+        [enc setBytes:&lightCount length:sizeof(lightCount) atIndex:15];
+        [enc setBuffer:hazeBuf offset:0 atIndex:16];
+        [enc setBytes:&heatShift length:sizeof(heatShift) atIndex:17];
+#endif
 #endif
 #ifdef ALAYA_WAVE_BATCH
         [enc setBytes:&wave length:sizeof(wave) atIndex:8];

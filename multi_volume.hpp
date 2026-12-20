@@ -1,6 +1,7 @@
 #pragma once
 
 // Included by cloud_volume.hpp inside namespace cloud after the grid helpers.
+#ifndef ALAYA_CLOUD_GRID_DEVICE
 constexpr size_t volumeCount = sizeof(volumeConfigs)/sizeof(volumeConfigs[0]);
 
 struct VolumeGrid {
@@ -16,7 +17,6 @@ struct VolumeGrid {
 inline std::array<VolumeGrid, volumeCount> volumes;
 
 #ifdef ALAYA_VOLUME_DIRECT_LIGHT
-struct VolumeLight { F position, power; float radiusSquared; };
 inline std::vector<VolumeLight> emissionLights;
 
 // Integrate emitting voxels into a small set of spatially distributed samples.
@@ -203,22 +203,89 @@ inline void bake([[maybe_unused]] Scene scene) {
 #endif
 }
 
-struct RayVolumeInterval { float near, far, step; };
 
-inline F composite(F background, F origin, F ray, float hitDistance) {
-  std::array<RayVolumeInterval, volumeCount> intervals{};
-#ifdef ALAYA_GOD_RAYS
-  std::array<float, 2*(volumeCount+1)> endpoints{};
-  float hazeNear = 0, hazeFar = hitDistance;
+#ifdef ALAYA_MV_GPU
+// Concatenate every layer's grids for the GPU; emission slots are allocated only where used.
+struct PackedVolumes {
+  std::vector<float> density, sunlight;
+  std::vector<F> emission, scatter;
+  std::vector<VolumeLayer> layers;
+  std::vector<float> haze;
+};
+inline const std::vector<VolumeLight> &emissionLightsOrEmpty() {
+#ifdef ALAYA_VOLUME_DIRECT_LIGHT
+  return emissionLights;
 #else
-  std::array<float, 2*volumeCount> endpoints{};
+  static const std::vector<VolumeLight> none;
+  return none;
 #endif
-  size_t endpointCount = 0;
+}
+inline F heatShiftOrZero() {
+#ifdef ALAYA_HEAT_HAZE
+  return heatShift;
+#else
+  return {};
+#endif
+}
+inline PackedVolumes packVolumes() {
+  PackedVolumes out;
   for (size_t layer=0; layer<volumeCount; ++layer) {
     const auto &config = volumeConfigs[layer];
+    const auto &volume = volumes[layer];
+    out.density.insert(out.density.end(),volume.density.begin(),volume.density.end());
+    out.sunlight.insert(out.sunlight.end(),volume.sunlight.begin(),volume.sunlight.end());
+    int emissionSlot = -1, scatterSlot = -1;
+    if (!volume.emission.empty()) {
+      emissionSlot = int(out.emission.size()/volume.density.size());
+      out.emission.insert(out.emission.end(),volume.emission.begin(),volume.emission.end());
+    }
+#ifdef ALAYA_VOLUME_SCATTER_EMISSION
+    if (!volume.scatteredEmission.empty()) {
+      scatterSlot = int(out.scatter.size()/volume.density.size());
+      out.scatter.insert(out.scatter.end(),volume.scatteredEmission.begin(),volume.scatteredEmission.end());
+    }
+#endif
+    out.layers.push_back({config.lower,config.upper,volume.inverseSize,config.tint,emissionSlot,scatterSlot});
+  }
+#ifdef ALAYA_GOD_RAYS
+  out.haze = hazeOpticalDepth;
+#endif
+  if (out.haze.empty()) out.haze.push_back(0.f);
+  if (out.emission.empty()) out.emission.push_back({});
+  if (out.scatter.empty()) out.scatter.push_back({});
+  return out;
+}
+#endif
+#endif
+
+struct RayVolumeInterval { float near, far, step; };
+
+FN F composite(F background, F origin, F ray, float hitDistance
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+               , DEV const float *densityPack, DEV const float *sunlightPack,
+               DEV const F *emissionPack, DEV const F *scatterPack, DEV const VolumeLayer *layers, DEV const float *hazeGrid
+#endif
+               ) {
+#if defined(ALAYA_GOD_RAYS) && !defined(ALAYA_CLOUD_GRID_DEVICE)
+  const float *hazeGrid = hazeOpticalDepth.data();
+#endif
+  RayVolumeInterval intervals[volumeCount] = {};
+#ifdef ALAYA_GOD_RAYS
+  float endpoints[2*(volumeCount+1)] = {};
+  float hazeNear = 0, hazeFar = hitDistance;
+#else
+  float endpoints[2*volumeCount] = {};
+#endif
+  int endpointCount = 0;
+  for (size_t layer=0; layer<volumeCount; ++layer) {
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+    const F lower = layers[layer].lower, upper = layers[layer].upper;
+#else
+    const F lower = volumeConfigs[layer].lower, upper = volumeConfigs[layer].upper;
+#endif
     float near = 0, far = hitDistance;
-    if (!clipBox(origin,ray,config.lower,config.upper,near,far)) continue;
-    const F extent = config.upper-config.lower;
+    if (!clipBox(origin,ray,lower,upper,near,far)) continue;
+    const F extent = upper-lower;
     const float step = fmin(.22f,fmin(extent.x,fmin(extent.y,extent.z))/24);
     intervals[layer] = {near,far,step};
     endpoints[endpointCount++] = near;
@@ -233,20 +300,25 @@ inline F composite(F background, F origin, F ray, float hitDistance) {
   const float phase = intersectsHaze ? hazePhase(ray) : 0.f;
 #endif
   if (!endpointCount) return background;
-  std::sort(endpoints.begin(),endpoints.begin()+endpointCount);
-  const float forward = .85f+1.30f*pow(fmax(0,dp(ray,lightDirection())),12.f);
+  for (int a=1; a<endpointCount; ++a) {
+    const float value = endpoints[a];
+    int b = a-1;
+    while (b>=0 && endpoints[b]>value) { endpoints[b+1] = endpoints[b]; --b; }
+    endpoints[b+1] = value;
+  }
+  const float forward = .85f+1.30f*pow(fmax(0.f,dp(ray,lightDirection())),12.f);
   float transmission = 1;
   F light{};
-  for (size_t i=1; i<endpointCount && transmission>.003f; ++i) {
+  for (int i=1; i<endpointCount && transmission>.003f; ++i) {
     const float start = endpoints[i-1], end = endpoints[i];
     if (end<=start) continue;
-    std::array<size_t, volumeCount> active{};
-    size_t activeCount = 0;
+    int active[volumeCount] = {};
+    int activeCount = 0;
     float targetStep = .22f;
     for (size_t layer=0; layer<volumeCount; ++layer) {
-      const auto &interval = intervals[layer];
+      const RayVolumeInterval interval = intervals[layer];
       if (interval.near<=start && interval.far>=end) {
-        active[activeCount++] = layer;
+        active[activeCount++] = int(layer);
         targetStep = fmin(targetStep,interval.step);
       }
     }
@@ -262,21 +334,37 @@ inline F composite(F background, F origin, F ray, float hitDistance) {
       const F p = origin+ray*(start+(k+.5f)*step);
       float totalDensity = 0;
       F weightedSource{};
-      for (size_t j=0; j<activeCount; ++j) {
-        const size_t layer = active[j];
+      for (int j=0; j<activeCount; ++j) {
+        const int layer = active[j];
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+        const VolumeLayer config = layers[layer];
+        const int cells = nx*ny*nz;
+        DEV const float *densityGrid = densityPack+layer*cells;
+        DEV const float *sunlightGrid = sunlightPack+layer*cells;
+        DEV const F *emissionGrid = config.emission>=0 ? emissionPack+config.emission*cells : nullptr;
+        DEV const F *scatterGrid = config.scatter>=0 ? scatterPack+config.scatter*cells : nullptr;
+        const F lower = config.lower, inverse = config.inverseSize, tint = config.tint;
+        const float topZ = config.upper.z;
+#else
         const auto &config = volumeConfigs[layer];
         const auto &volume = volumes[layer];
-        const float rho = sampleGrid(volume.density.data(),p,config.lower,volume.inverseSize);
-        if (rho < .0002f) continue;
-        const float optical = sampleGrid(volume.sunlight.data(),p,config.lower,volume.inverseSize);
-        const float height = ramp(config.lower.z,config.upper.z,p.z);
-        const float direct = .94f*forward*exp(-optical*extinction);
-        F source = (skyColor*(.34f+.25f*height)+sunColor*(.34f*exp(-optical*.21f)+direct))*config.tint;
-        if (!volume.emission.empty())
-          source = source+sampleGrid(volume.emission.data(),p,config.lower,volume.inverseSize);
+        const float *densityGrid = volume.density.data(), *sunlightGrid = volume.sunlight.data();
+        const F *emissionGrid = volume.emission.empty() ? nullptr : volume.emission.data();
 #ifdef ALAYA_VOLUME_SCATTER_EMISSION
-        if (!volume.scatteredEmission.empty())
-          source = source+sampleGrid(volume.scatteredEmission.data(),p,config.lower,volume.inverseSize);
+        const F *scatterGrid = volume.scatteredEmission.empty() ? nullptr : volume.scatteredEmission.data();
+#endif
+        const F lower = config.lower, inverse = volume.inverseSize, tint = config.tint;
+        const float topZ = config.upper.z;
+#endif
+        const float rho = sampleGrid(densityGrid,p,lower,inverse);
+        if (rho < .0002f) continue;
+        const float optical = sampleGrid(sunlightGrid,p,lower,inverse);
+        const float height = ramp(lower.z,topZ,p.z);
+        const float direct = .94f*forward*exp(-optical*extinction);
+        F source = (skyColor*(.34f+.25f*height)+sunColor*(.34f*exp(-optical*.21f)+direct))*tint;
+        if (emissionGrid) source = source+sampleGrid(emissionGrid,p,lower,inverse);
+#if defined(ALAYA_VOLUME_SCATTER_EMISSION) || defined(ALAYA_CLOUD_GRID_DEVICE)
+        if (scatterGrid) source = source+sampleGrid(scatterGrid,p,lower,inverse);
 #endif
         totalDensity += rho;
         weightedSource = weightedSource+source*rho;
@@ -286,14 +374,19 @@ inline F composite(F background, F origin, F ray, float hitDistance) {
         const float rhoHaze = hazeAt(p)/extinction;
         if (rhoHaze>0) {
           const float optical = hazeCloudShadows
-            ? sampleGrid(hazeOpticalDepth.data(),p,hazeMin,hazeInverseSize()) : 0.f;
+            ? sampleGrid(hazeGrid,p,hazeMin,hazeInverseSize()) : 0.f;
           weightedSource = weightedSource+hazeSource(phase,exp(-optical*extinction))*rhoHaze;
           totalDensity += rhoHaze;
         }
       }
 #endif
       if (totalDensity<=0) continue;
-      const float opacity = -expm1(-totalDensity*extinction*step);
+      const float tau = totalDensity*extinction*step;
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+      const float opacity = tau < .01f ? tau*(1.f-tau*(.5f-tau/6.f)) : 1.f-exp(-tau);
+#else
+      const float opacity = -expm1(-tau);
+#endif
       light = light+weightedSource*(transmission*opacity/totalDensity);
       transmission *= 1-opacity;
     }

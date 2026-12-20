@@ -55,7 +55,7 @@ GPUとCPUの画像の比較は `python3 test_displacement_gpu.py metal` (また�
 
 ## シーンの中の霧・霞 `(volume ...)` — 物の影が光の筋になる
 
-`:volume` シェーダーを、サーフェスシェーダーと同じ絵の中で使います。CPU と CUDA に対応します。
+`:volume` シェーダーを、サーフェスシェーダーと同じ絵の中で使います。CPU、CUDA、Metal に対応します。
 
 ```lisp
 (volume "mist" (shader "enohaze.lisp" (density .02) (falloff 7))

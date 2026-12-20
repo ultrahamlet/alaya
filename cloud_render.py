@@ -272,6 +272,25 @@ def multi_volume_source(settings, grid_scale=1.):
     return "\n".join(data) + "\n"
 
 
+def multi_volume_device_source(volume):
+    """Subset of the multi-volume scene constants that the GPU kernel needs."""
+    lines = ["#ifdef __METAL_VERSION__\n#define CLOUD_CONSTANT constexpr constant\n"
+             "#else\n#define CLOUD_CONSTANT constexpr\n#endif"]
+    count = 0
+    for line in volume.splitlines():
+        if line.startswith("#define ALAYA_"):
+            lines.append(line)
+        elif line.startswith(("constexpr float volumeGridScale", "constexpr int volumeBounceSamples",
+                              "constexpr F cloudSun", "constexpr F haze", "constexpr float haze",
+                              "constexpr bool haze", "constexpr F heat", "constexpr float heat")):
+            lines.append("CLOUD_CONSTANT" + line[len("constexpr"):])
+        elif line.startswith("constexpr CloudLobe lobes"):
+            count += 1
+    lines.append(f"CLOUD_CONSTANT size_t volumeCount = {count};")
+    lines.append("#undef CLOUD_CONSTANT")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path)
@@ -357,8 +376,6 @@ def main():
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             parser.error(str(exc))
     metal_cloud = args.backend in ("metal", "reference")
-    if metal_cloud and (multiple or custom_shader or "god_rays" in settings):
-        parser.error("Metal cloud preview supports the built-in cloud or --dr-volume without god_rays")
     if args.backend == "metal" and sys.platform != "darwin":
         parser.error("Metal requires macOS")
     with tempfile.TemporaryDirectory(prefix="cloud-", dir=Path("build").resolve()) as tmp:
@@ -390,28 +407,35 @@ def main():
                             "-arch=native", "-I"+str(folder), "cuda.cu", obj, "-o", exe], check=True)
         elif metal_cloud:
             (folder/"device.inc").write_text(device_code(scene, generate, vec, num))
-            lower, upper = volume_bounds(settings["bounds"])
-            (folder/"cloud_device.inc").write_text(
-                "#ifdef __METAL_VERSION__\n#define CLOUD_CONSTANT constant\n"
-                "#else\n#define CLOUD_CONSTANT constexpr\n#endif\n" +
-                f"CLOUD_CONSTANT F cloudMin={vec(lower)}, cloudMax={vec(upper)}, "
-                f"cloudSun={vec(sun_direction(settings))};\n#undef CLOUD_CONSTANT\n")
+            if multiple:
+                (folder/"cloud_device.inc").write_text(multi_volume_device_source(volume))
+            else:
+                lower, upper = volume_bounds(settings["bounds"])
+                (folder/"cloud_device.inc").write_text(
+                    "#ifdef __METAL_VERSION__\n#define CLOUD_CONSTANT constant\n"
+                    "#else\n#define CLOUD_CONSTANT constexpr\n#endif\n" +
+                    f"CLOUD_CONSTANT F cloudMin={vec(lower)}, cloudMax={vec(upper)}, "
+                    f"cloudSun={vec(sun_direction(settings))};\n#undef CLOUD_CONSTANT\n" +
+                    "".join(line + "\n" for line in multi_volume_device_source(volume).splitlines()
+                            if "volumeCount" not in line and "volumeGridScale" not in line
+                            and "volumeBounceSamples" not in line and "cloudSun" not in line))
+            mv = ["-DALAYA_MV_GPU"] if multiple else []
             obj, gpu = folder/"host.o", folder/"gpu.o"
             # Compile the baking host with the vendored ABI, and the renderer
             # with device-visible grid pointers instead of CPU shader state.
             host_compile = [str(arg) for arg in extra if str(arg).startswith(("-D","-I"))]
-            subprocess.run([*host, *host_compile, "-DGPU", "-DALAYA_METAL_CLOUD",
+            subprocess.run([*host, *host_compile, "-DGPU", "-DALAYA_METAL_CLOUD", *mv,
                             "-c", "render.cpp", "-o", obj], check=True)
             if args.backend == "metal":
                 subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-fobjc-arc",
-                                "-DALAYA_ACCEL", "-DALAYA_METAL_CLOUD", "-c", "metal.mm", "-o", gpu],
+                                "-DALAYA_ACCEL", "-DALAYA_METAL_CLOUD", *mv, "-c", "metal.mm", "-o", gpu],
                                check=True)
                 link = ["-framework", "Metal", "-framework", "Foundation"]
                 env["ALAYA_METAL_SCENE"] = str(folder/"device.inc")
                 env["ALAYA_METAL_CLOUD_SCENE"] = str(folder/"cloud_device.inc")
                 env.pop("ALAYA_METAL_DR", None)
             else:
-                subprocess.run([*host, "-DALAYA_CLOUD_GRID_DEVICE", "-c",
+                subprocess.run([*host, "-DALAYA_CLOUD_GRID_DEVICE", *mv, "-c",
                                 "device_reference.cpp", "-o", gpu], check=True)
                 link = []
             subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-pthread",

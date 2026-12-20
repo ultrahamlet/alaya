@@ -39,7 +39,11 @@ struct VolumeConfig {
 #endif
 namespace cloud {
 #ifdef ALAYA_MULTI_VOLUME
+#ifdef __METAL_VERSION__
+constexpr constant int nx = int(208*volumeGridScale), ny = int(124*volumeGridScale), nz = int(100*volumeGridScale);
+#else
 constexpr int nx = int(208*volumeGridScale), ny = int(124*volumeGridScale), nz = int(100*volumeGridScale);
+#endif
 #else
 #ifdef __METAL_VERSION__
 constant int nx = 208, ny = 124, nz = 100;
@@ -289,8 +293,6 @@ inline void bake(Scene) {
 #ifdef ALAYA_METAL_CLOUD
 inline F bakedTint() {
 #ifdef ALAYA_DR_VOLUME
-  if (!emission.empty())
-    throw runtime_error("The Metal cloud preview does not support volume emission");
   if (drLegacyCloud) {
     const auto &tint = drvolume::field.globals.Cl;
     return {float(tint[0]),float(tint[1]),float(tint[2])};
@@ -304,7 +306,7 @@ inline F bakedTint() {
 
 FN F composite(F background, F origin, F ray, float far
 #ifdef ALAYA_CLOUD_GRID_DEVICE
-               , DEV const float *densityGrid, DEV const float *sunlightGrid, F tint
+               , DEV const float *densityGrid, DEV const float *sunlightGrid, F tint, DEV const F *emissionGrid, int emissionOn
 #endif
                ) {
 #ifndef ALAYA_CLOUD_GRID_DEVICE
@@ -339,6 +341,7 @@ FN F composite(F background, F origin, F ray, float far
                   + sunColor*(.34f*diffuse+.94f*forward*shadow);
 #ifdef ALAYA_CLOUD_GRID_DEVICE
     source=source*tint;
+    if (emissionOn) source=source+sample(emissionGrid,p);
 #elif defined(ALAYA_DR_VOLUME)
     if (drLegacyCloud) {
       const auto &tint=drvolume::field.globals.Cl;
@@ -355,7 +358,12 @@ FN F composite(F background, F origin, F ray, float far
       const float combined = cloudExtinction+fog;
       const float sunVisibility = hazeCloudShadows ? shadow : 1.f;
       const F fogSource = hazeSource(phase,sunVisibility);
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+      const float hazeTau = combined*step;
+      const float opacity = hazeTau < .01f ? hazeTau*(1.f-hazeTau*(.5f-hazeTau/6.f)) : 1.f-exp(-hazeTau);
+#else
       const float opacity = -expm1(-combined*step);
+#endif
       const F mixture = (source*cloudExtinction+fogSource*fog)*(1.f/combined);
       light=light+mixture*(transmission*opacity);
       transmission*=1-opacity;

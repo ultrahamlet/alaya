@@ -11,11 +11,23 @@ using namespace std;
 void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F>& rgb,const vector<DBall>& balls,const vector<DCell>& cells,const vector<int>& ids
 #ifdef ALAYA_CLOUD_GRID_DEVICE
             ,const vector<float>& density,const vector<float>& sunlight,F tint
+#ifndef ALAYA_MV_GPU
+            ,const vector<F>& emission,int emissionOn
+#endif
+#ifdef ALAYA_MV_GPU
+            ,const vector<F>& emission,const vector<F>& scatter,const vector<VolumeLayer>& layers,const vector<VolumeLight>& lights,const vector<float>& haze,F heatShift
+#endif
 #endif
             ){
   Scene g={t.data(),b.data(),balls.data(),cells.data(),ids.data()
 #ifdef ALAYA_CLOUD_GRID_DEVICE
            ,density.data(),sunlight.data(),tint
+#ifndef ALAYA_MV_GPU
+           ,emission.data(),emissionOn
+#endif
+#ifdef ALAYA_MV_GPU
+           ,emission.data(),scatter.data(),layers.data(),lights.data(),haze.data(),heatShift,int(lights.size())
+#endif
 #endif
   };
 #ifdef ALAYA_WAVE_BATCH

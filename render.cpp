@@ -186,6 +186,12 @@ void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
 #endif
 #ifdef ALAYA_METAL_CLOUD
             ,F
+#ifndef ALAYA_MV_GPU
+            ,const vector<F>&,int
+#endif
+#endif
+#ifdef ALAYA_MV_GPU
+            ,const vector<F>&,const vector<F>&,const vector<VolumeLayer>&,const vector<VolumeLight>&,const vector<float>&,F
 #endif
             );
 static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
@@ -326,12 +332,25 @@ int main(int argc, char **argv) try {
   }
 #endif
   if(balls.empty()){balls.push_back({});cells.push_back({});ids.push_back(0);}
+#ifdef ALAYA_MV_GPU
+  const auto packed = cloud::packVolumes();
+#endif
   gpuRun(t,b,cam,rgb,balls,cells,ids
+#ifdef ALAYA_MV_GPU
+         ,packed.density,packed.sunlight,F{1,1,1},packed.emission,packed.scatter,packed.layers,
+         cloud::emissionLightsOrEmpty(),packed.haze,cloud::heatShiftOrZero()
+#else
 #ifdef ALAYA_CLOUDS
          ,cloud::density,cloud::sunlight
 #endif
 #ifdef ALAYA_METAL_CLOUD
          ,cloud::bakedTint()
+#ifdef ALAYA_DR_VOLUME
+         ,cloud::emission.empty() ? vector<F>{F{0,0,0}} : cloud::emission,int(!cloud::emission.empty())
+#else
+         ,vector<F>{F{0,0,0}},0
+#endif
+#endif
 #endif
          );
 #ifdef ALAYA_WAVE_BATCH

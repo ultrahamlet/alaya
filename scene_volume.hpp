@@ -88,7 +88,11 @@ FN void scatterVolumes(Scene g, F o, F d, float end, int steps, LOCAL F &energy,
       // A lamp is at least 20 cm across here, or the fog next to it sparkles.
       source = source + scattered * light.power * through * (light.point ? 1 / fmax(r2, .04f) : 1.f);
     }
+    #ifdef __METAL_VERSION__
+    const float opacity = 1.f - exp(-density * step);
+#else
     const float opacity = -expm1(-density * step);
+#endif
     result = result + energy * source * (left * opacity / density);
     left *= 1 - opacity;
   }

@@ -291,7 +291,9 @@ FN Shade shade(LOCAL const Scene &g, F eye, int slot, F p, F n, F d, F color, fl
 // (scattering colour) and Ci (emission).
 FN float volumeAt(int slot, F p, float inside, float height, LOCAL F &albedo, LOCAL F &emission) {
   Context c = {};
+#ifndef __METAL_VERSION__
   for (int i = 0; i < 32; i++) c.surfaceArgs[i] = c.store[i];
+#endif
   put(c.P, p); put(c.Pg, p); put(c.Po, p);
   fill(c.Cl, 1); fill(c.Oi, 1);
   c.u = height; c.v = inside;

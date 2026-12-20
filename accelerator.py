@@ -113,8 +113,8 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
                 or getattr(scene,'volumes',None))
     if getattr(scene,'bumps',None) and chosen!='cpu':
         raise ValueError("DR bump shaders currently require the CPU backend")
-    if getattr(scene,'volumes',None) and chosen not in ('cpu','cuda'):
-        raise ValueError('volumes need the CPU or CUDA backend')
+    if getattr(scene,'volumes',None) and chosen not in ('cpu','cuda','metal'):
+        raise ValueError('volumes need the CPU, CUDA or Metal backend')
     if shaded:
         if chosen not in ('cpu','cuda','metal','reference'):
             raise ValueError('DR shaders need the CPU, CUDA, Metal or reference backend')

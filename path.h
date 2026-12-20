@@ -33,6 +33,10 @@ struct DCell { F center; float halfSize; int first,offset,count; };
 #ifdef ALAYA_WAVE_BATCH
 struct WaveFrame { float amp,lip,freq,phase,crest,angle,detail; };
 #endif
+#ifdef ALAYA_MV_GPU
+struct VolumeLayer { F lower, upper, inverseSize, tint; int emission, scatter; };
+#endif
+struct VolumeLight { F position, power; float radiusSquared; };
 struct Scene {
   DEV const Primitive *t;
   DEV const Bounds *b;
@@ -45,6 +49,18 @@ struct Scene {
 #ifdef ALAYA_CLOUD_GRID_DEVICE
   DEV const float *cloudDensity, *cloudSunlight;
   F cloudTint;
+#ifndef ALAYA_MV_GPU
+  DEV const F *cloudEmission;
+  int cloudEmissionOn;
+#endif
+#ifdef ALAYA_MV_GPU
+  DEV const F *cloudEmission, *cloudScatter;
+  DEV const VolumeLayer *cloudLayers;
+  DEV const VolumeLight *cloudLights;
+  DEV const float *cloudHaze;
+  F cloudHeatShift;
+  int cloudLightCount;
+#endif
 #endif
 };
 struct Camera {
@@ -228,11 +244,25 @@ FN F skyLight(F d) {
   return F{.92f, .89f, .8f} * (1 - f) + F{.29f, .54f, .97f} * f;
 }
 #ifdef ALAYA_CLOUDS
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+#ifdef ALAYA_MV_GPU
+#define CLOUD_EXTRA(g) ,g.cloudDensity,g.cloudSunlight,g.cloudEmission,g.cloudScatter,g.cloudLayers,g.cloudHaze
+#else
+#define CLOUD_EXTRA(g) ,g.cloudDensity,g.cloudSunlight,g.cloudTint,g.cloudEmission,g.cloudEmissionOn
+#endif
+#else
+#define CLOUD_EXTRA(g)
+#endif
 #include "cloud_volume.hpp"
 #endif
 #ifdef ALAYA_VOLUME_DIRECT_LIGHT
-FN void addVolumeDirect(Scene g, F o, F n, F v, Mat a, float prob, F energy, F &result) {
+FN void addVolumeDirect(Scene g, F o, F n, F v, Mat a, float prob, F energy, LOCAL F &result) {
+#if defined(ALAYA_MV_GPU) && defined(ALAYA_CLOUD_GRID_DEVICE)
+  for (int lightIndex=0; lightIndex<g.cloudLightCount; ++lightIndex) {
+    const VolumeLight light = g.cloudLights[lightIndex];
+#else
   for (const auto &light : cloud::emissionLights) {
+#endif
     const F delta = light.position-o;
     const float r2 = dp(delta,delta);
     if (r2 <= 1.e-8f || dp(n,delta) <= 0) continue;
@@ -247,7 +277,25 @@ FN void addVolumeDirect(Scene g, F o, F n, F v, Mat a, float prob, F energy, F &
 
 #ifdef ALAYA_VOLUME_BOUNCE
 // The secondary hit uses the same graph palette and normal conventions as the primary hit.
-FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, F &n) {
+FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, LOCAL F &n) {
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+  // Device SDF hits use the sentinel index, as in the primary hit path.
+  if (hit.index == 2147483647) {
+    n = dNormal(g,int(hit.u),p);
+    if (dp(n,d)>0) n=n*(-1.f);
+    const DMaterial mat = dMaterial(dObject(int(hit.u)).slot);
+    return {mat.color,mat.rough,mat.metal,mat.ior};
+  }
+  const Primitive t = g.t[hit.index];
+  n = cam.smooth ? norm(t.na+(t.nb-t.na)*hit.u+(t.nc-t.na)*hit.v) : norm(cp(t.e,t.f));
+  if (dp(n,d)>0) n=n*(-1.f);
+  Mat a = surface(t.m,p,n,cam.textureStrength);
+  if (t.m>=11) {
+    const DMaterial mat = dMaterial(t.m-12);
+    a = {mat.color,mat.rough,mat.metal,mat.ior};
+  }
+  return a;
+#else
   int material;
   if (hit.index == sdfIndex) {
     n = hit.v ? blobNormal(blobFields[int(hit.u)],p) : fieldNormal(p,int(hit.u));
@@ -261,11 +309,16 @@ FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, F &n) {
   if (material<0) return surface(hit.index==sdfIndex ? 11 : g.t[hit.index].m,p,n,cam.textureStrength);
   const GraphMat mat = palette[material];
   return {mat.color,mat.rough,mat.metal};
+#endif
 }
 
-FN F bounceVolumeLight(Scene g, Camera cam, F o, F n, F v, Mat a, unsigned &s) {
+FN F bounceVolumeLight(Scene g, Camera cam, F o, F n, F v, Mat a, LOCAL unsigned &s) {
   F result{};
+#if defined(ALAYA_MV_GPU) && defined(ALAYA_CLOUD_GRID_DEVICE)
+  if (g.cloudLightCount==0 || a.metallic>=1.f) return result;
+#else
   if (cloud::emissionLights.empty() || a.metallic>=1.f) return result;
+#endif
   const float rotation = rand01(s);
   for (int j=0; j<volumeBounceSamples; ++j) {
     // Stratified cosine samples for the diffuse lobe at the receiving surface.
@@ -652,22 +705,23 @@ FN F renderPixel(Scene g, Camera c, int j, int begin, int end) {
 #ifdef ALAYA_HEAT_HAZE
     float split = 0;
     F refracted{};
-    if (cloud::heatRay(c.eye,d,hit.dist,split,refracted)) {
+#ifdef ALAYA_CLOUD_GRID_DEVICE
+    const F shift = g.cloudHeatShift;
+#else
+    const F shift = cloud::heatShift;
+#endif
+    if (cloud::heatRay(c.eye,d,hit.dist,split,refracted,shift)) {
       Camera backCamera = c;
       backCamera.eye = c.eye+d*split;
       const Hit backHit = intersectScene(g,backCamera.eye,refracted,1.e8f,false);
       const F back = volumeBackground(g,backCamera,refracted,backHit,split,s);
-      const F behindHeat = cloud::composite(back,backCamera.eye,refracted,backHit.dist);
-      sum = sum+clampSample(cloud::composite(behindHeat,c.eye,d,split));
+      const F behindHeat = cloud::composite(back,backCamera.eye,refracted,backHit.dist CLOUD_EXTRA(g));
+      sum = sum+clampSample(cloud::composite(behindHeat,c.eye,d,split CLOUD_EXTRA(g)));
       continue;
     }
 #endif
     const F base = volumeBackground(g,c,d,hit,0,s);
-    sum=sum+clampSample(cloud::composite(base,c.eye,d,hit.dist
-#ifdef ALAYA_CLOUD_GRID_DEVICE
-                             ,g.cloudDensity,g.cloudSunlight,g.cloudTint
-#endif
-                             ));
+    sum=sum+clampSample(cloud::composite(base,c.eye,d,hit.dist CLOUD_EXTRA(g)));
 #else
     sum = sum + clampSample(pathSample(g, c, d, s));
 #endif

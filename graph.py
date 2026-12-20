@@ -370,6 +370,7 @@ def read_graph(root,path):
 
 
 def write_graph(g,path):
+    path=Path(path).resolve()  # sources are resolved, so relative paths must be taken from the resolved folder
     quote=json.dumps
     def v(t): return ' '.join(map(str,t))
     def expr(t):

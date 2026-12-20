@@ -2,13 +2,17 @@
 
 // Included inside namespace cloud. Approximate refraction with a single
 // deflection whose angle integrates a bounded refractive-index gradient.
-inline F heatInverseSize{}, heatShift{};
+FN F heatInverse() {
+  return {1/(heatMax.x-heatMin.x),1/(heatMax.y-heatMin.y),1/(heatMax.z-heatMin.z)};
+}
+
+#ifndef ALAYA_CLOUD_GRID_DEVICE
+inline F heatShift{};
 
 inline void prepareHeatHaze(double time) {
   const F extent = heatMax-heatMin;
   if (extent.x<=0 || extent.y<=0 || extent.z<=0)
     throw runtime_error("Heat haze bounds collapse at render precision");
-  heatInverseSize = {1/extent.x,1/extent.y,1/extent.z};
   auto offset = [time](float speed) {
     const double d = time*speed;
     if (!std::isfinite(d) || std::abs(d)*heatNoiseScale>1.e7)
@@ -17,19 +21,20 @@ inline void prepareHeatHaze(double time) {
   };
   heatShift = {offset(heatVelocity.x),offset(heatVelocity.y),offset(heatVelocity.z)};
 }
+#endif
 
-inline float heatMask(F p) {
-  const F uvw = (p-heatMin)*heatInverseSize;
+FN float heatMask(F p) {
+  const F uvw = (p-heatMin)*heatInverse();
   const float edge = fmin(fmin(uvw.x,1-uvw.x),fmin(uvw.y,1-uvw.y));
   return ramp(0,.19f,edge)*ramp(0,.22f,uvw.z)*(1-ramp(.58f,1,uvw.z));
 }
 
-inline float refractiveField(F p) {
-  const F q = (p-heatShift)*heatNoiseScale;
+FN float refractiveField(F p, F shift) {
+  const F q = (p-shift)*heatNoiseScale;
   return heatMask(p)*(noise3(q)-.5f);
 }
 
-inline bool heatRay(F origin, F ray, float hitDistance, float &split, F &refracted) {
+FN bool heatRay(F origin, F ray, float hitDistance, LOCAL float &split, LOCAL F &refracted, F shift) {
   float near = 0, far = hitDistance;
   if (!clipBox(origin,ray,heatMin,heatMax,near,far)) return false;
 
@@ -41,9 +46,9 @@ inline bool heatRay(F origin, F ray, float hitDistance, float &split, F &refract
   F gradient{};
   for (int k=0; k<samples; ++k) {
     const F p = origin+ray*(near+(k+.5f)*step);
-    gradient = gradient+F{refractiveField(p+e)-refractiveField(p-e),
-                          refractiveField(p+ey)-refractiveField(p-ey),
-                          refractiveField(p+ez)-refractiveField(p-ez)};
+    gradient = gradient+F{refractiveField(p+e,shift)-refractiveField(p-e,shift),
+                          refractiveField(p+ey,shift)-refractiveField(p-ey,shift),
+                          refractiveField(p+ez,shift)-refractiveField(p-ez,shift)};
   }
   const F transverse = gradient-ray*dp(ray,gradient);
   const F bend = transverse*(heatStrength*step/(2*e.x));
