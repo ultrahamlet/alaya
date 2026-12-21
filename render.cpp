@@ -1,4 +1,12 @@
 #include "geometry.hpp"
+// x86-64 CPU renderers use the 8-wide BVH of fastcpu.hpp for triangle intersection
+// (ALAYA_FAST_ISECT). The plain triangle pipeline also gets the wavefront integrator
+// (ALAYA_FAST_WAVE, decided after path.h, as field.inc can add ALAYA_GRAPH and friends).
+// ALAYA_NO_FAST (build) or ALAYA_SCALAR=1 (run) selects the scalar renderer.
+#if defined(__x86_64__) && !defined(GPU) && !defined(ALAYA_DEVICE) && !defined(ALAYA_CLOUDS) && \
+    !defined(ALAYA_NO_FAST)
+#define ALAYA_FAST_ISECT
+#endif
 #include <atomic>
 #include <cstdint>
 #include <unordered_map>
@@ -14,6 +22,7 @@ struct Tri {
   V na, nb, nc;        // corner normals (face normal when flat-shaded)
 };
 bool g_smooth = false;
+bool g_fast = false;   // decided in main; the scalar BVH is not built when set
 vector<Tri> tris;
 struct Node {
   double lo[3] = {1e20, 1e20, 1e20}, hi[3] = {-1e20, -1e20, -1e20};
@@ -169,10 +178,18 @@ void load(string path,bool defer=false) {
     }
   }
   if(defer) return;
-  build(0, tris.size());
+  if (!g_fast) build(0, tris.size());
   cerr << tris.size() << " triangles\n";
 }
 #include "path.h"
+#ifdef ALAYA_FAST_ISECT
+#if !defined(ALAYA_SDF) && !defined(ALAYA_GRAPH) && !defined(D_GRAPH) && !defined(ALAYA_LISP) && \
+    !defined(ALAYA_VOLUMES) && !defined(ALAYA_APERTURE) && !defined(ALAYA_DISTORTION_A) && \
+    !defined(ALAYA_WAVE_BATCH) && !defined(ALAYA_HEAT_HAZE)
+#define ALAYA_FAST_WAVE
+#endif
+#include "fastcpu.hpp"
+#endif
 #include <chrono>
 #if defined(__APPLE__) || defined(__linux__)
 #include <sys/resource.h>
@@ -193,6 +210,10 @@ static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
 int main(int argc, char **argv) try {
   if (argc < 3)
     throw runtime_error("need OBJ and output PPM");
+#ifdef ALAYA_FAST_ISECT
+  g_fast = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
+           !(getenv("ALAYA_SCALAR") && getenv("ALAYA_SCALAR")[0] == '1');
+#endif
   auto arg = [&](int i, double def) { return argc > i ? stod(argv[i]) : def; };
   int H = arg(3, 800), W = 3 * H / 4, spp = arg(4, 16), depth = arg(9, 2);
 #ifdef ALAYA_CLOUDS
@@ -250,7 +271,7 @@ int main(int argc, char **argv) try {
   tris.swap(combined);
   vector<Tri>().swap(combined);
   g_smooth=true;
-  if(!tris.empty()) build(0,tris.size());
+  if(!tris.empty() && !g_fast) build(0,tris.size());
 #else
 #ifdef ALAYA_SDF
   if(string(argv[1])!="-")
@@ -292,7 +313,17 @@ int main(int argc, char **argv) try {
   cam.up=cp(cam.front,horizontal)*lensScale;
 #endif
   vector<F> rgb(W * H);
+#ifdef ALAYA_FAST_ISECT
+  fastcpu::Bvh *wide = nullptr;
+  if (g_fast && !t.empty()) {
+    wide = fastcpu::buildBvh(t.data(), int(t.size()), workerCount());
+    cerr << wide->seconds << " seconds BVH build, " << wide->nodes.size() << " wide nodes\n";
+  }
+#endif
   auto start = chrono::steady_clock::now();
+#if defined(ALAYA_FAST_ISECT) && defined(ALAYA_VOLUMES)
+  bakeVolumes(workerCount());
+#endif
 #ifdef ALAYA_CLOUDS
   cloud::bake(Scene{t.data(),b.empty()?nullptr:b.data()});
   auto baked = chrono::steady_clock::now();
@@ -340,6 +371,33 @@ int main(int argc, char **argv) try {
 #else
   atomic<int> row{0};
   vector<thread> pool;
+#ifdef ALAYA_FAST_ISECT
+  // A tile is a few neighbouring pixels of one row, about 64 paths together.
+#ifdef ALAYA_FAST_WAVE
+  const int tile = max(1, 64 / spp);
+#else
+  const int tile = max(W, 1);
+#endif
+  const int tilesPerRow = (W + tile - 1) / tile;
+  auto worker = [&]() {
+    Scene sc{t.data(), b.empty() ? nullptr : b.data()};
+    sc.fast = wide;
+    for (;;) {
+      int u = row++;
+      if (u >= H * tilesPerRow)
+        return;
+      int y = u / tilesPerRow, x0 = u % tilesPerRow * tile, np = min(tile, W - x0);
+#ifdef ALAYA_FAST_WAVE
+      if (wide) {
+        fastcpu::renderTile(sc, cam, y * W + x0, np, &rgb[y * W + x0]);
+        continue;
+      }
+#endif
+      for (int j = y * W + x0; j < y * W + x0 + np; j++)
+        rgb[j] = renderPixel(sc, cam, j, 0, spp);
+    }
+  };
+#else
   auto worker = [&]() {
     for (;;) {
       int y = row++;
@@ -349,6 +407,7 @@ int main(int argc, char **argv) try {
         rgb[j] = renderPixel({t.data(), b.empty()?nullptr:b.data()}, cam, j, 0, spp);
     }
   };
+#endif
   for (unsigned i = 0; i < workerCount(); i++)
     pool.emplace_back(worker);
   for (auto &th : pool)
