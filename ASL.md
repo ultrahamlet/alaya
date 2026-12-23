@@ -258,6 +258,25 @@ The test scripts use strict GPU selection and preserve existing MCP services.
 - Each hardware script compares two small renders against CPU then renders the
   complete Bulk50k example at 288 × 384 and 32 spp. Check the reported backend.
 
+### CUDA Blob sample batching
+
+On an RTX 3080 with CUDA 12.9, the original 500,000-Blob galaxy fly-through
+showed transient dark horizontal streaks near the core (frame 25 at about
+1.04 s, and frame 72). They were present before MP4 encoding, including when
+the octrees were built on the host. Tightening the Blob crossing tolerance did
+not remove them. With identical PTX and 128 threads per block, optimized
+assembly reproduced the artifact while `ptxas -O0` did not; the driver JIT
+reproduced the optimized result. The same optimized binary rendered the
+affected row correctly at one thread per block. Compute Sanitizer memcheck
+reported zero errors on the reproduction. The precise instruction responsible
+has not been identified.
+
+The workaround in `cuda.cu` keeps optimization enabled but launches one sample
+per pixel at a time for CUDA graph scenes containing inline or file-backed
+Blobs. It accumulates the same sample indices in order without changing
+`depth` or `spp`. Other CUDA scenes and Metal keep the four-sample batch. Blob
+octrees are still built on the CPU and uploaded to the GPU.
+
 ## Phase 7D · Scaling experiment
 
 Run `python3 bench7d.py cpu` from the repository root. For a single case add
