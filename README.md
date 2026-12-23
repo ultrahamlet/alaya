@@ -218,7 +218,10 @@ numeric material and placement tables are generated per scene. Blob intersection
 uses front-to-back octree traversal with conservative interval subdivision in leaves.
 For large sets use blob-bulk to keep records out of generated source.
 See [Phase 7C checks](ASL.md#phase-7c--device-octrees).
-GPU sample batches are four samples per pixel. This is fixed sample rendering.
+CUDA graph scenes containing Blobs use one sample per pixel per kernel launch
+to avoid [a horizontal stripe artifact](ASL.md#cuda-blob-sample-batching).
+Other CUDA scenes and Metal retain batches of four. The requested total samples
+per pixel does not change.
 
 CUDA requires nvcc with -arch=native and nvidia-smi. The startup policy requires
 3072 MiB free before starting CUDA. After context creation, explicit allocations

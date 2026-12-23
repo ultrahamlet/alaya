@@ -11,11 +11,12 @@ using namespace std;
 #include <thread>
 #include "wave_batch.hpp"
 #endif
+template<int Samples>
 __global__ void launch(Scene g, Camera c, F *rgb, int start) {
   int j = int(blockIdx.x * blockDim.x + threadIdx.x);
   if (j >= c.w * c.h)
     return;
-  F val = renderPixel(g, c, j, start, start + 4 < c.spp ? start + 4 : c.spp);
+  F val = renderPixel(g, c, j, start, start + Samples < c.spp ? start + Samples : c.spp);
   rgb[j] = start ? rgb[j] + val : val;
 }
 void check(cudaError_t e) {
@@ -62,6 +63,15 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   check(cudaMemcpyToSymbol(cloud::deviceDensity,&gridDensity,sizeof(gridDensity)));
   check(cudaMemcpyToSymbol(cloud::deviceSunlight,&gridSunlight,sizeof(gridSunlight)));
 #endif
+  bool singleSample = false;
+#ifdef D_GRAPH
+  // Optimized CUDA code can drop samples when a warp diverges in Blob tracing.
+  for (int i = 0; i < D_OBJECTS; ++i)
+    if (dObject(i).count) {
+      singleSample = true;
+      break;
+    }
+#endif
 #ifdef ALAYA_WAVE_BATCH
   cerr<<"CUDA init/upload "<<chrono::duration<double>(WaveBatch::Clock::now()-init).count()<<" s\n";
   WaveBatch batch;
@@ -75,8 +85,11 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     }
     batch.start();
 #endif
-  for (int i = 0; i < c.spp; i += 4) {
-    launch<<<(rgb.size() + 127) / 128, 128>>>(scene, c, out, i);
+  for (int i = 0; i < c.spp; i += singleSample ? 1 : 4) {
+    if (singleSample)
+      launch<1><<<(rgb.size() + 127) / 128, 128>>>(scene, c, out, i);
+    else
+      launch<4><<<(rgb.size() + 127) / 128, 128>>>(scene, c, out, i);
     check(cudaGetLastError());
 #ifndef ALAYA_WAVE_BATCH
     check(cudaDeviceSynchronize());
