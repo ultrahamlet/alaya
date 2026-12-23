@@ -11,6 +11,9 @@ using namespace std;
 #include <thread>
 #include "wave_batch.hpp"
 #endif
+#ifdef ALAYA_CUDA_TREE
+#include "cuda_tree.cuh"
+#endif
 template<int Samples>
 __global__ void launch(Scene g, Camera c, F *rgb, int start) {
   int j = int(blockIdx.x * blockDim.x + threadIdx.x);
@@ -57,7 +60,23 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
                    cudaMemcpyHostToDevice));
   check(cudaMemcpy(bo, b.data(), b.size() * sizeof(Bounds),
                    cudaMemcpyHostToDevice));
-  Scene scene{tr,bo,upload(balls),upload(cells),upload(ids)};
+  const DBall *devBalls=upload(balls);
+  const DCell *devCells;
+  const int *devIds;
+#ifdef ALAYA_CUDA_TREE
+  if(ids.empty()){
+    DCell *builtCells;
+    int *builtIds;
+    gputree::build(devBalls,cells,builtCells,builtIds);
+    devCells=builtCells;
+    devIds=builtIds;
+  }else
+#endif
+  {
+    devCells=upload(cells);
+    devIds=upload(ids);
+  }
+  Scene scene{tr,bo,devBalls,devCells,devIds};
 #ifdef ALAYA_CLOUDS
   const float *gridDensity=upload(density), *gridSunlight=upload(sunlight);
   check(cudaMemcpyToSymbol(cloud::deviceDensity,&gridDensity,sizeof(gridDensity)));

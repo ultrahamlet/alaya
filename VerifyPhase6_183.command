@@ -7,7 +7,7 @@ mode=${1:-test}
 case "$mode" in test|--agent|--activate) ;; *) echo 'Use test, --agent or --activate'; exit 2;; esac
 dest="opt/Alaya4-preview-$(date +%Y%m%d-%H%M%S)-$$"
 echo "$host:~/$dest"
-files=(alaya env.sh *.py *.cpp *.hpp *.h cuda.cu examples/*.alaya examples/*.obj
+files=(alaya env.sh *.py *.cpp *.hpp *.h cuda.cu cuda_tree.cuh examples/*.alaya examples/*.obj
        modeler/*.js modeler/sculta.py sculta-main.zip SCULTA-LICENSE build/tower.obj)
 COPYFILE_DISABLE=1 tar -czf - "${files[@]}" | ssh "${opts[@]}" "$host" "set -e; umask 077; mkdir -p opt; mkdir '$dest'; cd '$dest'; tar -xzf -"
 ssh "${opts[@]}" "$host" "cd '$dest' && bash -s -- '$mode'" <<'REMOTE'

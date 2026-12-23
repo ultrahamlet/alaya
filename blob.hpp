@@ -56,6 +56,9 @@ struct BlobField {
   int maxDepth=6;
   double buildSeconds=0;
   float displacementMargin=0;
+#ifdef ALAYA_CUDA_TREE
+  bool deferred=false;
+#endif
   BlobIds members(const BlobCell &cell) const {
     return {pool.data()+cell.offset,cell.count};
   }
@@ -63,18 +66,36 @@ struct BlobField {
   BlobField(Placement p,float level,vector<Ball> data,float margin=0):tr(p),iso(level),balls(std::move(data)),displacementMargin(margin){
     auto begin=std::chrono::steady_clock::now();
     F lo=balls.front().center,hi=lo;
-    vector<int> ids;
-    ids.reserve(balls.size());
     for(size_t n=balls.size();n>32768 && maxDepth<12;n/=4) ++maxDepth;
     for(int i=0;i<int(balls.size());i++){
       const Ball &b=balls[i];
       F a=b.center-b.bounds(),z=b.center+b.bounds();
       lo={min(lo.x,a.x),min(lo.y,a.y),min(lo.z,a.z)};
       hi={max(hi.x,z.x),max(hi.y,z.y),max(hi.z,z.z)};
-      ids.push_back(i);
     }
     F extent=hi-lo;
     cells.push_back({(hi+lo)*.5f,.50001f*max({extent.x,extent.y,extent.z})+margin});
+#ifdef ALAYA_CUDA_TREE
+    auto supported=[](float e){return e==2.f || e==4.f;};
+    deferred=!getenv("ALAYA_HOST_TREE") &&
+      all_of(balls.begin(),balls.end(),[&](const Ball &b){
+        return supported(b.exponent.x) && supported(b.exponent.y) && supported(b.exponent.z);
+      });
+    if(deferred)return;
+#endif
+    const double rootSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+    buildHost();
+    buildSeconds+=rootSeconds;
+  }
+
+  void buildHost(){
+    auto begin=std::chrono::steady_clock::now();
+#ifdef ALAYA_CUDA_TREE
+    deferred=false;
+#endif
+    vector<int> ids;
+    ids.reserve(balls.size());
+    for(size_t i=0;i<balls.size();++i) ids.push_back(int(i));
     split(0,0,std::move(ids));
     pool.shrink_to_fit();
     cells.shrink_to_fit();

@@ -15,7 +15,7 @@ free=$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)
 echo "GPU0 free $free MiB"
 if [ "$free" -lt 6144 ]; then echo "空きVRAMが6144 MiB未満のため、LLMとMCPはそのままで検証を中止します。"; exit 3; fi'
 files=(env.sh run.py graph.py scene_ir.py sdf_render.py accelerator.py bench7d.py
-       path.h render.cpp geometry.hpp sdf.hpp blob.hpp device_fields.h cuda.cu
+       path.h render.cpp geometry.hpp sdf.hpp blob.hpp device_fields.h cuda.cu cuda_tree.cuh
        examples/Bulk50k.alaya examples/massive.py)
 COPYFILE_DISABLE=1 tar --no-xattrs -czf - "${files[@]}" | ssh "${opts[@]}" "$host" "set -e; umask 077; mkdir -p opt; mkdir '$dest'; cd '$dest'; tar -xzf -"
 ssh "${opts[@]}" "$host" "set -e; cd '$dest'; source env.sh; export CUDA_VISIBLE_DEVICES=0; python3 bench7d.py cuda"

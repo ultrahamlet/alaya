@@ -501,6 +501,10 @@ def compile_graph(g,generate,vec,num):
         lines.append('void loadBulkFiles(char **files){'+''.join(loaders)+'}')
         paths.extend(bulk)
     else:
+        lines.append('#ifdef ALAYA_CUDA_TREE')
+        lines.append('vector<BlobField> blobFields={'+','.join(blobs)+'};')
+        lines.append('#else')
         table('BlobField','blobFields',blobs)
+        lines.append('#endif')
     table('Implicit','implicits',fields)
     return '\n'.join(lines)+'\n',paths

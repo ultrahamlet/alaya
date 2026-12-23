@@ -141,12 +141,13 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
         if chosen!='cpu':
             (folder/'device.inc').write_text(device_code(scene,generate,vec,num))
             obj=folder/'host.o'
-            run(base+lisp+['-DALAYA_SDF','-DGPU','-c','render.cpp','-o',obj])
+            tree=['-DALAYA_CUDA_TREE'] if chosen=='cuda' else []
+            run(base+lisp+tree+['-DALAYA_SDF','-DGPU','-c','render.cpp','-o',obj])
             if chosen=='metal':
                 run(base+['-DALAYA_ACCEL','-fobjc-arc','metal.mm',obj,'-framework','Metal',
                           '-framework','Foundation','-o',exe])
             elif chosen=='cuda':
-                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,'-arch=native',
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
                 run(base+lisp+['device_reference.cpp',obj,'-o',exe])

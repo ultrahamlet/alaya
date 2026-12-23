@@ -238,6 +238,17 @@ int main(int argc, char **argv) try {
   if(size_t(argc)!=13+placements.size()+ALAYA_BULKS) throw runtime_error("bulk arguments");
   auto bulkStart=chrono::steady_clock::now();
   loadBulkFiles(argv+13+placements.size());
+#else
+  if(size_t(argc)!=13+placements.size()) throw runtime_error("mesh arguments");
+#endif
+#ifdef ALAYA_CUDA_TREE
+  // The packed argument format requires every field to use the same builder.
+  const bool deviceTrees=!blobFields.empty() &&
+    all_of(blobFields.begin(),blobFields.end(),[](const BlobField &f){return f.deferred;});
+  if(!deviceTrees)
+    for(auto &f:blobFields) if(f.deferred) f.buildHost();
+#endif
+#ifdef ALAYA_BULKS
   if(getenv("ALAYA_BENCH")){
     double total=chrono::duration<double>(chrono::steady_clock::now()-bulkStart).count();
     double tree=0;
@@ -250,8 +261,6 @@ int main(int argc, char **argv) try {
     }
     cerr<<"BENCH "<<n<<" "<<nodes<<" "<<refs<<" "<<bytes<<" "<<total-tree<<" "<<tree<<"\n";
   }
-#else
-  if(size_t(argc)!=13+placements.size()) throw runtime_error("mesh arguments");
 #endif
   vector<Tri> combined;
   for(size_t i=0;i<placements.size();++i){
@@ -347,9 +356,21 @@ int main(int argc, char **argv) try {
   vector<int> ids;
 #ifdef ALAYA_GRAPH
   // Prefix of the index buffer maps field ordinals to octree roots.
+#ifdef ALAYA_CUDA_TREE
+  if(!deviceTrees)
+#endif
   ids.resize(blobFields.size());
   size_t field=0;
   for(const auto &f:blobFields){
+#ifdef ALAYA_CUDA_TREE
+    if(deviceTrees){
+      if(f.balls.size()+balls.size()>2147483647u) throw runtime_error("GPU tree index overflow");
+      cells.push_back({f.cells[0].center,f.cells[0].half,f.maxDepth,int(balls.size()),int(f.balls.size())});
+      for(const auto &v:f.balls)
+        balls.push_back({v.center,v.radii,v.exponent,v.weight,v.axisX,v.axisY,v.axisZ,int(v.rotated)});
+      continue;
+    }
+#endif
     if(f.cells.size()+cells.size()>2147483647u || f.pool.size()+ids.size()>2147483647u ||
        f.balls.size()+balls.size()>2147483647u) throw runtime_error("GPU tree index overflow");
     int base=int(cells.size()),offset=int(ids.size()),start=int(balls.size());
@@ -361,6 +382,9 @@ int main(int argc, char **argv) try {
     for(const auto &v:f.balls)
       balls.push_back({v.center,v.radii,v.exponent,v.weight,v.axisX,v.axisY,v.axisZ,int(v.rotated)});
   }
+#ifdef ALAYA_CUDA_TREE
+  if(deviceTrees) for(auto &f:blobFields) vector<Ball>().swap(f.balls);
+#endif
 #endif
   if(balls.empty()){balls.push_back({});cells.push_back({});ids.push_back(0);}
 #ifdef ALAYA_MV_GPU
