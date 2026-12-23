@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from modeler.sculta import worker
+from modeler.solid import evaluate as evaluate_solid
+from kernel import engine
 from scene_ir import parse, Render
 from graph import read_graph
 from sdf_render import output
@@ -93,7 +95,8 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/sculta-worker.js':
             return self.send('text/javascript',worker().encode())
         if path=='/app.js':
-            return self.send('text/javascript',(UI/'app.js').read_bytes()+b'\n'+(UI/'solid.js').read_bytes()+b'\n'+(UI/'convert.js').read_bytes())
+            config=('const serverSolidEngine='+json.dumps(engine())+';\n').encode()
+            return self.send('text/javascript',config+(UI/'app.js').read_bytes()+b'\n'+(UI/'solid.js').read_bytes()+b'\n'+(UI/'convert.js').read_bytes())
         if path=='/sexpr.js':
             return self.send('text/javascript',SQM.read_bytes() if SQM.is_file() else b'export const serializePretty=null;')
         for name in ('Fusion','Studio','Radio'):
@@ -105,11 +108,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid() or self.headers.get('Content-Type')!='application/json':
             return self.send_error(403)
-        if self.path not in ['/open','/save','/preview','/render']: return self.send_error(404)
+        if self.path not in ['/open','/save','/preview','/render','/solid']: return self.send_error(404)
+        if self.path=='/solid' and not self.headers.get('Origin'):
+            return self.send_error(403)
         try:
             n=int(self.headers.get('Content-Length',0))
             if not 0<n<=LIMIT: raise ValueError('32 MiB まで対応')
             data=json.loads(self.rfile.read(n))
+            if self.path=='/solid':
+                if engine()!='bob': return self.send_error(404)
+                if not isinstance(data,dict): raise ValueError('Invalid solid recipe')
+                with LOCK:
+                    raw=evaluate_solid(data)
+                return self.send('text/plain; charset=utf-8',raw.encode())
             with TemporaryDirectory(dir='build') as tmp:
                 meta={}
                 response=project(data,Path(tmp),self.path[1:],meta)

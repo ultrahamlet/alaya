@@ -6,7 +6,7 @@ const presets={
   '和 / Union':'box(2,2,1) | add(cyl(0.6,2))',
   '差 / Cut':'box(2,2,1) | cut(cyl(0.6,2))',
   '積 / Intersect':'box(2,2,1) | intersect(cyl(1.2,2))',
-  '面の押し出し':'box(3,2,1) | extrude(top,0.5)',
+  '面の押し出し':'box(3,2,1.5,at=(0,0,0.25))',
   '断面の押し出し':'extrude2d([(-1,-1),(1,-1),(1,0),(0,0),(0,1),(-1,1)],0,1)',
   '回転体':'revolve([(0.7,0),(0.85,0.15),(0.48,0.45),(0.95,1.3),(0.42,1.95),(0.48,2.1)],segs=48)',
   'スイープ':'sweep([(-0.2,-0.2),(0.2,-0.2),(0.2,0.2),(-0.2,0.2)],[(-1,0,0),(-1,0,1),(0,0,2),(1,0,1),(1,0,0)])'
@@ -19,7 +19,16 @@ function unpack(raw){
 }
 function pack(recipe,raw){return marker+JSON.stringify(recipe)+'\n'+raw}
 let worker,workerSrc
+function solidEngine(){
+  return typeof serverSolidEngine!=='undefined'&&serverSolidEngine==='bob'?'Bob':'Sculta'
+}
 async function execute(recipe){
+  if(solidEngine()==='Bob'){
+    const response=await fetch('/solid',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(recipe)})
+    const raw=await response.text()
+    if(!response.ok)throw Error(raw||'Bob の計算に失敗しました')
+    return raw
+  }
   if(!workerSrc){
     const source=typeof embeddedWorker==='string'?embeddedWorker:await (await fetch('/sculta-worker.js')).text()
     workerSrc=URL.createObjectURL(new Blob([source],{type:'text/javascript'}))
@@ -42,9 +51,9 @@ function launchSolid(index=null){
   const initial=target?unpack(assets[file]):{code:'part = '+Object.values(presets)[0],input:''}
   const panel=document.createElement('dialog')
   panel.className='solid'
-  panel.innerHTML=`<h3>Sculta　/　ソリッド編集</h3><div class="solidgrid">
+  panel.innerHTML=`<h3>${solidEngine()}　/　ソリッド編集</h3><div class="solidgrid">
   <div><label>プリセット</label><select class="presets"></select>
-  <label>Sculta-Pipe</label><textarea spellcheck="false"></textarea>
+  <label>${solidEngine()}-Pipe</label><textarea spellcheck="false"></textarea>
   <div class="ops"></div><label>数値を選んで調整</label><div class="row"><select class="param"></select><input class="quantity" type="number" step="0.05"></div>
   </div><div class="sample"><canvas></canvas></div></div>
   <p class="message"></p><div class="row"><button class="cancel">閉じる</button>
@@ -77,6 +86,7 @@ function launchSolid(index=null){
   }
   list.onchange=()=>{code.value=list.value?'part = '+presets[list.value]:initial.code;changed()}
   for(const [k,v] of Object.entries({'ベベル':'bevel(vertical,0.1,segs=3)','押出':'extrude(top,0.3)','和':'add(cyl(0.5,2))','差':'cut(cyl(0.4,3))','積':'intersect(cyl(1.1,3))'})){
+    if(k==='押出'&&solidEngine()==='Bob')continue
     button(el('.ops'),k,()=>{code.value+='\n  | '+v;changed()})
   }
   async function run(){
@@ -84,7 +94,7 @@ function launchSolid(index=null){
     if(pending){again=true;return}
     if(!panel.open)return
     const id=token
-    pending=true;commit.disabled=true;msg.textContent='Sculta で計算中…'
+    pending=true;commit.disabled=true;msg.textContent=solidEngine()+' で計算中…'
     const candidate={code:code.value,input:code.value.includes('input.obj')?initial.input:''}
     try{
       const raw=await execute(candidate)

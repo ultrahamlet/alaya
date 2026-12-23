@@ -22,15 +22,19 @@ def compile_cpp(name):
     run([os.getenv('CXX','c++'),'-O3','-std=c++17','-pthread',name+'.cpp','-o','build/'+name],check=True)
 
 def kernel(curve=1):
-    src=Path('sculta-main.zip')
-    if hashlib.sha256(src.read_bytes()).hexdigest()!='706d733aef994b6994557c154c1bbd2bda82eedc8e907d6c1137203b6fb589d4':
-        raise ValueError('Sculta archive checksum mismatch')
-    with zipfile.ZipFile(src) as z:
-        z.extractall(build)
-    os.environ['SCULTA_JS']=str((build/'sculta-main/bin/sculta.mjs').resolve())
+    from kernel import build_tower, command, engine
+    name = engine()
+    cmd = command(name)
+    if name == 'sculta' and 'SCULTA_JS' not in os.environ:
+        src=Path('sculta-main.zip')
+        if hashlib.sha256(src.read_bytes()).hexdigest()!='706d733aef994b6994557c154c1bbd2bda82eedc8e907d6c1137203b6fb589d4':
+            raise ValueError('Sculta archive checksum mismatch')
+        with zipfile.ZipFile(src) as z:
+            z.extractall(build)
+    print(f'Alaya modeler={name}', flush=True)
     compile_cpp('model')
     run(['build/model',str(curve)],check=True)
-    run([sys.executable,'kernel.py'],check=True)
+    build_tower(cmd)
 
 def renderer(backend):
     if backend not in ('cpu','metal','cuda'):

@@ -18,7 +18,15 @@ Alaya is a procedural modeling and path tracing project. The original Mac develo
 
 ## Build the pagoda
 
-Run in the repository root on macOS or Linux with Python 3.9+, Node.js 22+ and a C++17 compiler.
+Run in the repository root on macOS or Linux with Python 3.9+ and a C++17 compiler.
+On Linux x86-64, Bob is the default geometry builder. Install the tested release:
+
+```sh
+mkdir -p build
+curl -fsSL https://github.com/Bndrwe/bob/releases/download/v1.1.1/bob-linux-x86_64 -o build/bob.download &&
+  printf '%s\n' 'ac8e9990103e0cabaada052241586de190082c1b7d0b679f98769a3d685bc47d  build/bob.download' | sha256sum -c - &&
+  chmod +x build/bob.download && mv build/bob.download build/bob
+```
 
 ```sh
 python3 run.py build 480 12
@@ -27,9 +35,11 @@ python3 run.py detail
 python3 test_mcp.py
 ```
 
-The first command builds the geometry from scratch with the bundled Sculta WASM distribution. The other modes reuse the generated OBJ. Each run updates build/result.png. Copy the output before running again to keep a particular view. CURVE=1.2 scales the eave lift during a build.
+The first command builds the geometry from scratch. Use `ALAYA_MODELER=sculta python3 run.py build 480 12` to select the bundled Sculta WASM instead; it remains the default on macOS and other Linux architectures and requires Node.js 22+. If Bob is missing or fails, the build reports the error rather than silently switching engines.
 
-The original pagoda model is an exterior study. model.cpp lays out the structural parts and curved roof surfaces. kernel.py runs the Sculta CLI in batches. render.cpp and path.h implement the BVH and path integrator. CPU is the default. With a supported GPU toolchain, use python3 check_gpu.py cuda or python3 check_gpu.py metal after building. CUDA was tested on an RTX 3090. Metal needs device validation.
+The cached and detail modes reuse the generated OBJ. Each run updates `build/result.png`. Copy the output before running again to keep a particular view. `CURVE=1.2` scales the eave lift during a build.
+
+The original pagoda model is an exterior study. `model.cpp` lays out the structural parts and curved roof surfaces. `kernel.py` runs the selected modeling CLI in 400-part batches. The renderer is independent of the modeler: CPU is the default and `BACKEND=cuda` or `BACKEND=metal` selects GPU rendering where supported.
 
 ## MCP
 
@@ -150,15 +160,19 @@ and ZIP export. It runs offline without the CPU renderer or server validation.
   These exercise shader generation, draw commands, editor events and ZIP output;
   they do not measure hardware frame rates.
 
-## Phase 4C — Sculta solid editing
+## Solid editing
 
-Build the portable WebGL application with `python3 make_modeler.py`. Both
-the server and the single HTML use the Sculta WebAssembly kernel from
-`sculta-main.zip` in a module worker. The embedded engine and edge API are
-Sculta GPL-3.0-or-later (see SCULTA-LICENSE and the bundled source archive).
-No online service or Node runtime is required for interactive modeling.
+The local server (`./alaya modeler`) and MCP (`alaya_solid`) use the same
+`ALAYA_MODELER` selection as the pagoda builder. On Linux x86-64, Bob solid
+editing requires Landlock ABI 6 or later. Bob runs with time and size limits
+and only the job directory is available for model input/output. Start the server
+with `ALAYA_MODELER=sculta` for a host without Landlock or a recipe using
+unsupported Bob-Pipe operations. Saved OBJ recipe comments remain compatible.
 
-1. Select Radio and choose housing, handle or rim. Click Sculta で編集.
+The portable HTML (`python3 make_modeler.py`) keeps the bundled Sculta WASM
+worker. It needs no local server or Node runtime for interactive modeling.
+
+1. Select Radio and choose housing, handle or rim. Click ソリッドを編集.
    For a new part, choose ＋ Sculta ソリッド. The preset list includes Boolean
    operations, bevels, face and polygon extrusion, revolution and sweep.
 2. Edit a parameter or change Sculta-Pipe directly. Drag the modal preview to

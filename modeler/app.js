@@ -179,7 +179,7 @@ function ui(){
     const used=tree.some(a=>field(a,'source')?.[1]===x[1]||field(a,'children')?.slice(1).includes(x[1]))
     if(!used)button(box,'削除',()=>edit(()=>{tree.splice(selected,1);selected=2}))
     if(field(x,'mesh')){
-      button(box,'Sculta で編集',()=>launchSolid(selected))
+      button(box,'ソリッドを編集',()=>launchSolid(selected))
       add(box,'label','共有 OBJ を更新します。頂点の直接変更で生成履歴は解除されます。')
       meshEditor(box,x)
     }

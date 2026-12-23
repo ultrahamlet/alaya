@@ -19,6 +19,7 @@ from graph import Blob, read_graph
 from scene_ir import parse, write_scene
 from sdf_render import generate
 from modeler_server import project
+from modeler.solid import MARKER, evaluate as evaluate_solid
 
 ROOT=Path(__file__).resolve().parent
 STORE=ROOT/'build'/'agent'
@@ -117,7 +118,7 @@ TOOLS=[
   'Number fields: camera from at up fov aperture focus distortion; grade exposure auto balance bloom vignette saturation fringe grain despeckle; render height spp depth aspect clamp; light position direction color intensity; material color roughness metallic ior; object, instance and group offset rotate scale; sdf object radius. '
   'Expression fields: material shader bump displacement; object sdf blob material; instance source material; group children. '
   'Example: {"target":"enamel","field":"shader","expression":"(shader \\"wood\\" (ring-scale 14))"}. Syntax is in alaya_scene_create. To add or delete an object, light or material send source.', ['id'],id=ID,source=SOURCE,changes=dict(type='array',items=EDIT,minItems=1,maxItems=40)),
- spec('solid','Fork id. Add or replace one named mesh using Sculta-Pipe, e.g. part = box(2,1,1) | bevel(vertical,0.1,segs=3). Existing mesh available as load("input.obj",yup=false). New objects start at the origin.', ['id','name','code'],id=ID,name=NAME,code=dict(type='string',minLength=1,maxLength=8192),material=NAME),
+ spec('solid','Fork id. Add or replace one mesh using the configured Bob-Pipe or Sculta-Pipe engine, e.g. part = box(2,1,1) | bevel(vertical,0.1,segs=3). Existing mesh available as load("input.obj",yup=false). New objects start at the origin.', ['id','name','code'],id=ID,name=NAME,code=dict(type='string',minLength=1,maxLength=8192),material=NAME),
  spec('scene_volumes',VOLUME_HELP,['id'],id=ID,volumes=dict(type='array',minItems=1,maxItems=8,items=VOLUME),
       sun=VEC,god_rays=GOD_RAYS,heat_haze=HEAT_HAZE,volume_bounce_samples=integer(0,8),remove=dict(type='boolean')),
  spec('scene_render','Render id using Alaya. Returns PNG, actual backend and image statistics. height, spp and depth default to 320, 4 and 2; the render values stored in the scene are not used here, except aspect. Optionally compare against a previous render ID of the same size. For scenes with volumes: time moves them (seconds), grid_scale .35-1 trades detail for speed, and depth has no effect. '
@@ -389,7 +390,6 @@ def process(cmd,data,timeout):
 
 
 def solid(src,assets,args):
-    from modeler.sculta import worker
     root=parse(src)
     name=args['name']
     node=next((x for x in root[2:] if x[0]=='object' and x[1]==name),None)
@@ -408,20 +408,10 @@ def solid(src,assets,args):
     mesh[1]='part-'+secrets.token_hex(5)+'.obj'
     code=args['code']
     if 'input.obj' not in code:original=''
-    if original.startswith('# AlayaSculta1 '):original=original.partition('\n')[2]
-    recipe=json.dumps(dict(code=code,input=original))
-    with tempfile.TemporaryDirectory(dir=STORE) as d:
-        js=Path(d)/'solid.mjs'
-        js.write_text(worker()+"""
-import {readFileSync} from 'node:fs'
-try {
- const raw=await solid(JSON.parse(readFileSync(0,'utf8')))
- if(raw.length>4000000)throw Error('mesh too large')
- process.stdout.write(raw)
-} catch(e){console.error(e.message);process.exitCode=1}
-""")
-        raw=process(['node','--max-old-space-size=384',str(js)],recipe,25)
-    assets[mesh[1]]='# AlayaSculta1 '+recipe+'\n'+raw
+    if original.startswith(MARKER):original=original.partition('\n')[2]
+    recipe=dict(code=code,input=original)
+    raw=evaluate_solid(recipe)
+    assets[mesh[1]]=MARKER+json.dumps(recipe)+'\n'+raw
     return serialize(root)
 
 
