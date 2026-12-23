@@ -7,13 +7,15 @@ Alaya v0.2 / v0.3 のS式を利用。既存の五重塔用3ツールも維持。
 | alaya_scene_create | template に Radio、Studio、Fusion または source にシーン全文を指定 |
 | alaya_scene_read | id でソースを取得。省略すると直近20件のIDを取得 |
 | alaya_scene_edit | id と changes または source で別の版を作成 |
-| alaya_solid | Sculta-Pipeで部品を追加、変更 |
+| alaya_solid | Bob-Pipe または Sculta-Pipe で部品を追加、変更 |
 | alaya_scene_render | PNGと色の統計を返す。compare に同じ解像度の render_id を指定すると平均絶対差も返す |
 | alaya_status | 使えるバックエンド、描画の上限、DRシェーダー名。shader を指定するとその引数の一覧 |
 | alaya_scene_volumes | 雲、霧、煙、炎、光芒、陽炎をシーンに設定、削除 |
 | alaya_scene_export | サーバー上の build/agent/シーンID/Scene.zip に保存 |
 
 変更後は返された新しいidを使う。旧版を再編集して分岐できる。例は以下の通り。
+
+Linux x86-64 の `alaya_solid` は、標準で Bob を使用する。既存の Sculta レシピを実行する場合は、MCP サーバーの起動時に `ALAYA_MODELER=sculta` を指定する。Bob の導入手順と Landlock の要件は [README の Solid editing](README.md#solid-editing) を参照。
 
 ```json
 {"id":"0123456789abcdef","changes":[{"target":"enamel","field":"color","values":[0.87,0.73,0.49]}]}
