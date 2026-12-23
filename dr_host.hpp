@@ -317,7 +317,9 @@ inline void runVolume(int slot, Context *c) {
   g.pi = 3.141592653589793; g.ncomps = 3; g.enter = 1; g.alpha = 1;
   DRSGV *previous = sqm_dr_sgv_get();
   sqm_dr_sgv_set(&g);
-  entry.init();
+  static thread_local std::vector<char> initialised;
+  if (initialised.size() <= size_t(slot)) initialised.resize(slot + 1, 0);
+  if (!initialised[slot]) { entry.init(); initialised[slot] = 1; }
   for (int i = 0; i < entry.count; i++)
     for (int k = 0; k < entry.params[i].size; k++) h.args[entry.index[i]][k] = entry.params[i].value[k];
   entry.run();

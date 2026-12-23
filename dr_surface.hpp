@@ -125,14 +125,37 @@ FN int perm(int i) {
 }
 FN float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 FN float lerp1(float t, float a, float b) { return a + t * (b - a); }
+#ifdef ALAYA_FAST_ISECT
+// The same sums as the branchy version below, from a table of the +-1/0 weights.
+struct GradTable {
+  float w[16][3];
+  GradTable() {
+    for (int hh = 0; hh < 16; hh++) {
+      for (int k = 0; k < 3; k++) w[hh][k] = 0;
+      const int u = hh < 8 ? 0 : 1, v = hh < 4 ? 1 : (hh == 12 || hh == 14 ? 0 : 2);
+      w[hh][u] += (hh & 1) ? -1.f : 1.f;
+      w[hh][v] += (hh & 2) ? -1.f : 1.f;
+    }
+  }
+};
+FN float grad(int h, float x, float y, float z) {
+  static const GradTable t;
+  const float *w = t.w[h & 15];
+  return w[0] * x + w[1] * y + w[2] * z;
+}
+FN float floorFast(float x) { const float f = float(int(x)); return f > x ? f - 1 : f; }
+#else
+FN float floorFast(float x) { return floor(x); }
 FN float grad(int h, float x, float y, float z) {
   const int hh = h & 15;
   const float u = hh < 8 ? x : y, v = hh < 4 ? y : (hh == 12 || hh == 14 ? x : z);
   return ((hh & 1) ? -u : u) + ((hh & 2) ? -v : v);
 }
+#endif
 FN float perlin(float x, float y, float z) {
-  const int X = int(floor(x)) & 255, Y = int(floor(y)) & 255, Z = int(floor(z)) & 255;
-  x -= floor(x); y -= floor(y); z -= floor(z);
+  const float fx = floorFast(x), fy = floorFast(y), fz = floorFast(z);
+  const int X = int(fx) & 255, Y = int(fy) & 255, Z = int(fz) & 255;
+  x -= fx; y -= fy; z -= fz;
   const float u = fade(x), v = fade(y), w = fade(z);
   const int A = perm(X) + Y, AA = perm(A) + Z, AB = perm(A + 1) + Z;
   const int B = perm(X + 1) + Y, BA = perm(B) + Z, BB = perm(B + 1) + Z;

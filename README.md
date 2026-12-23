@@ -239,3 +239,15 @@ processes or future LLM requests. Leave CPU selected when sharing a busy GPU.
   copies a standalone test build to a new ~/opt/Alaya5-test-* folder only
   when memory permits, runs strict CUDA comparisons and downloads Fusion.
   It leaves the existing MCP, LLM and installed Alaya version untouched.
+
+## Fast CPU path (fastcpu.hpp)
+x86-64 CPU builds use an 8-wide BVH (parallel binned SAH) with AVX2 8-triangle intersection
+in place of the scalar BVH. This covers .alaya scenes too: SDF/implicit surfaces are still marched
+by the scalar code after the BVH, and shaders (shader.core), volumes and glass are unchanged.
+Plain triangle builds (run.py) additionally use a wavefront integrator with ray packets.
+Not used for GPU, DEVICE or CLOUDS builds. ALAYA_SCALAR=1 at run time, or ALAYA_NO_FAST at
+build time, selects the scalar renderer.
+
+### Volume density bake (CPU, opt-in)
+
+`ALAYA_VOLUME_BAKE=<cell size>` (for example `0.1`, in scene units) samples every `(volume ...)` shader once on a grid and reads it back trilinearly, for view and shadow rays alike. It is an approximation, so it is off by default. The grid is capped at 60M cells. Without the variable, volumes are evaluated exactly as before (the DR `init()` now runs once per thread and slot, with identical output).

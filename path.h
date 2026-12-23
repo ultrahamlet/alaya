@@ -43,6 +43,9 @@ struct Scene {
   DEV const DBall *balls;
   DEV const DCell *cells;
   DEV const int *ids;
+#ifdef ALAYA_FAST_ISECT
+  const void *fast;   // 8-wide BVH from fastcpu.hpp; null selects the scalar BVH
+#endif
 #ifdef ALAYA_WAVE_BATCH
   WaveFrame wave;
 #endif
@@ -105,8 +108,14 @@ float displacementStepScale(int slot);
 #elif defined(ALAYA_SDF)
 #include "sdf.hpp"
 #endif
+#ifdef ALAYA_FAST_ISECT
+Hit fastIntersect(const void *bvh, F o, F d, float maxT, bool shadow);
+#endif
 // Balanced median splits keep traversal depth below 48.
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
+#ifdef ALAYA_FAST_ISECT
+  if (g.fast) return fastIntersect(g.fast, o, d, maxT, shadow);
+#endif
   Hit hit = {-1, maxT};
   int stack[48];
   int size = 1;
