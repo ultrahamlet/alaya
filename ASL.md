@@ -249,11 +249,19 @@ depth limit. Leaf intervals use signed density bounds and normals use the
 containing leaf. CUDA includes all three buffers in its allocation check.
 The test scripts use strict GPU selection and preserve existing MCP services.
 
+- CUDA builds all Blob octrees on the GPU if every field uses only per-axis
+  exponents 2 or 4. If any field is unsupported, all trees are built on the host
+  and uploaded. `ALAYA_HOST_TREE=1` forces that same host path while preserving
+  CUDA rendering. CPU, Metal and reference backends do not change.
+- A `GPU octree` log line reports build time, cells, references and final
+  device tree bytes. With device construction, `BENCH` reports host staging
+  before the GPU build, so use the `GPU octree` line for the final tree.
 - Generate the inputs with `python3 examples/bulk50k.py`.
 - `python3 test_phase7c.py reference` runs the device algorithm on the host.
 - `python3 test_phase5.py reference` runs the five previous scene checks.
 - `bash Verify7C_Metal.command` tests the actual Mac GPU.
-- `bash Verify7C_CUDA183.command` tests GPU 0 in a fresh folder on 183 over SSH.
+- `bash Verify7C_CUDA183.command` tests GPU 0 in a fresh folder on 183 over SSH,
+  including device/host tree parity and the unsupported-field fallback.
   The preflight requires at least 3072 MiB free. It does not unload a model.
 - Each hardware script compares two small renders against CPU then renders the
   complete Bulk50k example at 288 × 384 and 32 spp. Check the reported backend.
@@ -274,8 +282,8 @@ has not been identified.
 The workaround in `cuda.cu` keeps optimization enabled but launches one sample
 per pixel at a time for CUDA graph scenes containing inline or file-backed
 Blobs. It accumulates the same sample indices in order without changing
-`depth` or `spp`. Other CUDA scenes and Metal keep the four-sample batch. Blob
-octrees are still built on the CPU and uploaded to the GPU.
+`depth` or `spp`. Other CUDA scenes and Metal keep the four-sample batch. The
+workaround applies regardless of where the tree is constructed.
 
 ## Phase 7D · Scaling experiment
 
@@ -297,7 +305,10 @@ The separate initial run produced byte-identical PPMs for all three sizes.
 | 10,000,000 | 160 | 0.1888 | 5.4398 | 5.621 | 2626.14 |
 
 Read includes record conversion. Timings exclude generating the files, compilation
-and image export. GPU shading includes packing, device setup and transfers.
+and image export. GPU shading includes packing, device setup and transfers,
+and includes device tree construction when it is enabled. In that case the
+CSV takes the tree counters, byte size and build time from the `GPU octree`
+line; do not add the build time to shading again.
 RSS refers to the native renderer on the host, not VRAM. The Mac and CUDA
 hardware checks are `bash Verify7D_Metal.command` and
 `bash Verify7D_CUDA183.command`. The latter uses a new remote folder and

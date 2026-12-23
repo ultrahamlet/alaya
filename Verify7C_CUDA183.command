@@ -15,7 +15,7 @@ free=$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)
 echo "GPU0 free $free MiB"
 if [ "$free" -lt 3072 ]; then echo "空きVRAMが3072 MiB未満のため、LLMとMCPはそのままで検証を中止します。"; exit 3; fi'
 files=(alaya env.sh run.py graph.py scene_ir.py sdf_render.py accelerator.py test_phase7c.py
-       path.h render.cpp geometry.hpp sdf.hpp blob.hpp device_fields.h cuda.cu device_reference.cpp
+       path.h render.cpp geometry.hpp sdf.hpp blob.hpp device_fields.h cuda.cu cuda_tree.cuh device_reference.cpp
        examples/Bulk50k.alaya examples/spiral{0,1}.f32)
 python3 examples/bulk50k.py
 COPYFILE_DISABLE=1 tar -czf - "${files[@]}" | ssh "${opts[@]}" "$host" "set -e; umask 077; mkdir -p opt; mkdir '$dest'; cd '$dest'; tar -xzf -"

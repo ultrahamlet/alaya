@@ -212,7 +212,9 @@ For .alaya and sdf, GPU errors fall back to CPU unless ALAYA_STRICT_GPU=1.
 Read the final backend log or the server's X-Alaya-Backend response header.
 The original cached OBJ command retains its separate driver.
 
-The CPU prepares mesh BVHs and packed Blob octrees. The device path traces OBJ, SDF and Blob together
+The CPU prepares mesh BVHs. CUDA builds eligible Blob octrees on the GPU by
+default; `ALAYA_HOST_TREE=1` forces CPU tree construction without switching the
+renderer. The device path traces OBJ, SDF and Blob together
 and evaluates direct lights, PBR shading and secondary rays. SDF code and
 numeric material and placement tables are generated per scene. Blob intersection
 uses front-to-back octree traversal with conservative interval subdivision in leaves.

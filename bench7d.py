@@ -23,6 +23,9 @@ def run(backend,counts):
             if f'Alaya backend={backend}' not in proc.stderr:raise RuntimeError('backend mismatch')
             count,nodes,refs,tree,read,build=re.search(r'^BENCH (.+)$',proc.stderr,re.M)[1].split()
             if int(count)!=n:raise RuntimeError('count mismatch')
+            device_tree=re.search(r'^GPU octree (\d+) cells, (\d+) refs, ([\d.e+-]+) s .*; (\d+) tree bytes\)',proc.stderr,re.M)
+            if device_tree:
+                nodes,refs,build,tree=device_tree.groups()
             shading=re.search(r'([0-9.e+-]+) seconds shading',proc.stderr)[1]
             rss=re.search(r'^RSS (\d+)',proc.stderr,re.M)
             raw=target.read_bytes()
