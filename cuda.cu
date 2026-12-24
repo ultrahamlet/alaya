@@ -37,6 +37,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_CLOUDS
             ,const vector<float>& density,const vector<float>& sunlight
 #endif
+#ifdef ALAYA_HAIR
+            ,const vector<HairSegment>& hair,const vector<Bounds>& hairNodes
+#endif
             ) {
 #ifdef ALAYA_WAVE_BATCH
   auto init=WaveBatch::Clock::now();
@@ -50,6 +53,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   buffers+=balls.size()*sizeof(DBall)+cells.size()*sizeof(DCell)+ids.size()*sizeof(int);
 #ifdef ALAYA_CLOUDS
   buffers+=(density.size()+sunlight.size())*sizeof(float);
+#endif
+#ifdef ALAYA_HAIR
+  buffers+=hair.size()*sizeof(HairSegment)+hairNodes.size()*sizeof(Bounds);
 #endif
   if(freeBytes<buffers+(size_t(2048)<<20))
     throw runtime_error("CUDA reserve: insufficient free VRAM");
@@ -77,6 +83,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     devIds=upload(ids);
   }
   Scene scene{tr,bo,devBalls,devCells,devIds};
+#ifdef ALAYA_HAIR
+  scene.hair=upload(hair);
+  scene.hairNodes=upload(hairNodes);
+#endif
 #ifdef ALAYA_CLOUDS
   const float *gridDensity=upload(density), *gridSunlight=upload(sunlight);
   check(cudaMemcpyToSymbol(cloud::deviceDensity,&gridDensity,sizeof(gridDensity)));
@@ -124,6 +134,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     // Blocking D2H copy above waits for all launches in the default stream.
     batch.write(rgb,c);
   }
+#endif
+#ifdef ALAYA_HAIR
+  cudaFree(const_cast<HairSegment*>(scene.hair));
+  cudaFree(const_cast<Bounds*>(scene.hairNodes));
 #endif
   cudaFree(const_cast<DBall*>(scene.balls));
   cudaFree(const_cast<DCell*>(scene.cells));

@@ -18,6 +18,9 @@ void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F
             ,const vector<F>& emission,const vector<F>& scatter,const vector<VolumeLayer>& layers,const vector<VolumeLight>& lights,const vector<float>& haze,F heatShift
 #endif
 #endif
+#ifdef ALAYA_HAIR
+            ,const vector<HairSegment>& hair,const vector<Bounds>& hairNodes
+#endif
             ){
   Scene g={t.data(),b.data(),balls.data(),cells.data(),ids.data()
 #ifdef ALAYA_CLOUD_GRID_DEVICE
@@ -30,6 +33,10 @@ void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F
 #endif
 #endif
   };
+#ifdef ALAYA_HAIR
+  g.hair=hair.data();
+  g.hairNodes=hairNodes.data();
+#endif
 #ifdef ALAYA_WAVE_BATCH
   WaveBatch batch;
   while(batch.next(c,g.wave)){

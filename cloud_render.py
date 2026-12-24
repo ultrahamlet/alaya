@@ -12,7 +12,7 @@ from pathlib import Path
 from accelerator import check_cuda, device_code
 from dr_core import resolve_core
 from grade import develop
-from graph import Graph, compile_graph
+from graph import Graph, compile_graph, has_curves
 from run import png
 from scene_ir import read_scene
 from sdf_render import generate, num, vec
@@ -326,6 +326,8 @@ def main():
     scene = read_scene(args.scene)
     if not isinstance(scene, Graph):
         parser.error("expected an Alaya scene graph")
+    if has_curves(scene):
+        parser.error("render a scene with (curves ...) with ./alaya SCENE OUT, not with clouds")
     if scene.volumes:
         parser.error("render a scene with (volume ...) entries with ./alaya SCENE OUT, not with clouds")
     height = scene.render.height if args.height is None else args.height

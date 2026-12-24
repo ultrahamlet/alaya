@@ -275,6 +275,8 @@ def checked(src,folder):
                     raise ValueError('only managed OBJ filenames')
     if any(isinstance(x,list) and x and x[0]=="blob-bulk" for node in root[2:] for x in node[2:]):
         raise ValueError("blob-bulk requires the local CLI")
+    if any(isinstance(x,list) and x and x[0]=="curves" for node in root[2:] for x in node[2:]):
+        raise ValueError("curves requires the local CLI")
     g=read_graph(root,folder/'Scene.alaya')
     if len(g.nodes)>128:raise ValueError('too many objects')
     check_shaders(g)

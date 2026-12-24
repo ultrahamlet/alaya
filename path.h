@@ -37,6 +37,10 @@ struct WaveFrame { float amp,lip,freq,phase,crest,angle,detail; };
 struct VolumeLayer { F lower, upper, inverseSize, tint; int emission, scatter; };
 #endif
 struct VolumeLight { F position, power; float radiusSquared; };
+#ifdef ALAYA_HAIR
+// Part of a fibre from a to b with the radii ra and rb. tone scales the absorption of the strand.
+struct HairSegment { F a, b; float ra, rb, tone; int material; };
+#endif
 struct Scene {
   DEV const Primitive *t;
   DEV const Bounds *b;
@@ -64,6 +68,10 @@ struct Scene {
   F cloudHeatShift;
   int cloudLightCount;
 #endif
+#endif
+#ifdef ALAYA_HAIR
+  DEV const HairSegment *hair;
+  DEV const Bounds *hairNodes;
 #endif
 };
 struct Camera {
@@ -93,6 +101,9 @@ struct Hit {
   int index;
   float dist;
   float u, v;     // barycentric weights of e and f at the hit point
+#ifdef ALAYA_HAIR
+  int segment;
+#endif
 };
 // A box filled by a DR :volume shader. slot selects the shader.
 struct VolumeBox { F lo, hi, ambient; float g; int slot; };
@@ -112,7 +123,11 @@ float displacementStepScale(int slot);
 Hit fastIntersect(const void *bvh, F o, F d, float maxT, bool shadow);
 #endif
 // Balanced median splits keep traversal depth below 48.
+#ifdef ALAYA_HAIR
+FN Hit intersectSolids(Scene g, F o, F d, float maxT, bool shadow) {   // hair.hpp adds the fibres
+#else
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
+#endif
 #ifdef ALAYA_FAST_ISECT
   if (g.fast) return fastIntersect(g.fast, o, d, maxT, shadow);
 #endif
@@ -248,6 +263,9 @@ FN Eval evaluateBSDF(Mat a, F n, F v, F l, float prob) {
   return {diff + fresnel * (D * smith(nv, a2) * smith(nl, a2) / (4 * nv)),
           prob * D * nh / (4 * vh) + (1 - prob) * nl * .31830989f};
 }
+#ifdef ALAYA_HAIR
+#include "hair.hpp"
+#endif
 FN F skyLight(F d) {
   float f = sat(d.z * 1.5f);
   return F{.92f, .89f, .8f} * (1 - f) + F{.29f, .54f, .97f} * f;
@@ -360,6 +378,9 @@ FN F bounceVolumeLight(Scene g, Camera cam, F o, F n, F v, Mat a, LOCAL unsigned
 FN Mat glassMaterial(Scene g, Hit hit) {
   Mat a = {{0, 0, 0}, 0, 0, 0};
   if (hit.index < 0) return a;
+#ifdef ALAYA_HAIR
+  if (hit.index == hairIndex) return a;
+#endif
 #ifdef ALAYA_DEVICE
   int slot;
   if (hit.index == 2147483647) slot = dObject(int(hit.u)).slot;
@@ -460,6 +481,35 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       result = result + energy * skyLight(d);
       break;
     }
+#ifdef ALAYA_HAIR
+    if (hit.index == hairIndex) {
+      // Light scatters all around a fibre, so there is no normal and no offset from the surface.
+      const HairLobes fibre = hairAt(g, hit, d * (-1.f));
+      o = o + d * hit.dist;
+#ifdef D_GRAPH
+      for (int li = 0; li < D_LIGHTS; li++) {
+        const DLight light = dLight(li);
+#else
+      for (const Emitter &light : emitters) {
+#endif
+        const F delta = light.point ? light.v - o : light.v * (-1.f);
+        const float r2 = fmax(dp(delta, delta), 1e-8f);
+        const F l = norm(delta), through = shadowThrough(g, o, l, light.point ? sqrt(r2) : 1e8f);
+        if (through.x > 0 || through.y > 0 || through.z > 0)
+          result = result + energy * evaluateHair(fibre, l).weight * light.power * (light.point ? 1.f / r2 : 1.f) * through;
+      }
+      d = sampleHair(fibre, s);
+      const Eval e = evaluateHair(fibre, d);
+      if (!(e.pdf > 1e-8f)) break;
+      energy = energy * e.weight * (1 / e.pdf);
+      if (bounce == cam.depth) {
+        if (d.z > 0 && intersectScene(g, o, d, 150, true).index < 0)
+          result = result + energy * skyLight(d);
+        break;
+      }
+      continue;
+    }
+#endif
     F p = o + d * hit.dist, n = {0, 0, 1};
     int m = 10;
 #ifdef ALAYA_DEVICE

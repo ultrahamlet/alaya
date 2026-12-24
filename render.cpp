@@ -185,10 +185,13 @@ void load(string path,bool defer=false) {
 #ifdef ALAYA_FAST_ISECT
 #if !defined(ALAYA_SDF) && !defined(ALAYA_GRAPH) && !defined(D_GRAPH) && !defined(ALAYA_LISP) && \
     !defined(ALAYA_VOLUMES) && !defined(ALAYA_APERTURE) && !defined(ALAYA_DISTORTION_A) && \
-    !defined(ALAYA_WAVE_BATCH) && !defined(ALAYA_HEAT_HAZE)
+    !defined(ALAYA_WAVE_BATCH) && !defined(ALAYA_HEAT_HAZE) && !defined(ALAYA_HAIR)
 #define ALAYA_FAST_WAVE
 #endif
 #include "fastcpu.hpp"
+#endif
+#ifdef ALAYA_HAIR
+#include "hair_host.hpp"
 #endif
 #include <chrono>
 #if defined(__APPLE__) || defined(__linux__)
@@ -209,6 +212,9 @@ void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
 #endif
 #ifdef ALAYA_MV_GPU
             ,const vector<F>&,const vector<F>&,const vector<VolumeLayer>&,const vector<VolumeLight>&,const vector<float>&,F
+#endif
+#ifdef ALAYA_HAIR
+            ,const vector<HairSegment>&,const vector<Bounds>&
 #endif
             );
 static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
@@ -234,12 +240,17 @@ int main(int argc, char **argv) try {
   if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
     throw runtime_error("settings");
 #ifdef ALAYA_GRAPH
+#ifdef ALAYA_HAIR
+  const size_t hairFiles=hairPlacements.size();
+#else
+  const size_t hairFiles=0;
+#endif
 #ifdef ALAYA_BULKS
-  if(size_t(argc)!=13+placements.size()+ALAYA_BULKS) throw runtime_error("bulk arguments");
+  if(size_t(argc)!=13+placements.size()+ALAYA_BULKS+hairFiles) throw runtime_error("bulk arguments");
   auto bulkStart=chrono::steady_clock::now();
   loadBulkFiles(argv+13+placements.size());
 #else
-  if(size_t(argc)!=13+placements.size()) throw runtime_error("mesh arguments");
+  if(size_t(argc)!=13+placements.size()+hairFiles) throw runtime_error("mesh arguments");
 #endif
 #ifdef ALAYA_CUDA_TREE
   // The packed argument format requires every field to use the same builder.
@@ -335,6 +346,15 @@ int main(int argc, char **argv) try {
     cerr << wide->seconds << " seconds BVH build, " << wide->nodes.size() << " wide nodes\n";
   }
 #endif
+#ifdef ALAYA_HAIR
+  auto hairStart = chrono::steady_clock::now();
+  vector<HairSegment> hair;
+  for (size_t i = 0; i < hairFiles; ++i)
+    hairhost::load(argv[argc - hairFiles + i], hairPlacements[i], hairShape[i].x, hairShape[i].y, hair);
+  const vector<Bounds> hairNodes = hairhost::build(hair);
+  cerr << hair.size() << " hair segments, "
+       << chrono::duration<double>(chrono::steady_clock::now() - hairStart).count() << " seconds load and BVH build\n";
+#endif
   auto start = chrono::steady_clock::now();
 #if defined(ALAYA_FAST_ISECT) && defined(ALAYA_VOLUMES)
   bakeVolumes(workerCount());
@@ -407,6 +427,9 @@ int main(int argc, char **argv) try {
 #endif
 #endif
 #endif
+#ifdef ALAYA_HAIR
+         ,hair,hairNodes
+#endif
          );
 #ifdef ALAYA_WAVE_BATCH
   return 0; // batch writer commits each completed frame separately
@@ -425,6 +448,10 @@ int main(int argc, char **argv) try {
   auto worker = [&]() {
     Scene sc{t.data(), b.empty() ? nullptr : b.data()};
     sc.fast = wide;
+#ifdef ALAYA_HAIR
+    sc.hair = hair.data();
+    sc.hairNodes = hairNodes.data();
+#endif
     for (;;) {
       int u = row++;
       if (u >= H * tilesPerRow)
@@ -442,12 +469,17 @@ int main(int argc, char **argv) try {
   };
 #else
   auto worker = [&]() {
+    Scene sc{t.data(), b.empty() ? nullptr : b.data()};
+#ifdef ALAYA_HAIR
+    sc.hair = hair.data();
+    sc.hairNodes = hairNodes.data();
+#endif
     for (;;) {
       int y = row++;
       if (y >= H)
         return;
       for (int j = y * W; j < (y + 1) * W; j++)
-        rgb[j] = renderPixel({t.data(), b.empty()?nullptr:b.data()}, cam, j, 0, spp);
+        rgb[j] = renderPixel(sc, cam, j, 0, spp);
     }
   };
 #endif

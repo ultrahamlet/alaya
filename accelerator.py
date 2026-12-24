@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from graph import Blob, Bulk, Graph, Transform, lens_code, volume_code
+from graph import Blob, Bulk, Curves, Graph, has_curves, Transform, lens_code, volume_code
 
 ROOT=Path(__file__).resolve().parent
 
@@ -47,7 +47,7 @@ def device_code(scene, generate, vec, num):
                 float(amplitude),float(lipschitz),param('freq',.9),param('phase',0.),
                 param('crest',0.),param('angle',0.),param('detail',.55)]
     for w,mat,data in entries:
-        if isinstance(data,Path):
+        if isinstance(data,(Path,Curves)):
             continue
         slot=list(scene.materials).index(mat) if graph else 0
         first=0
@@ -108,6 +108,9 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     base=['c++','-std=c++17','-O3','-pthread','-I'+str(folder)]
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
+    if has_curves(scene):
+        if chosen=='metal': raise ValueError('curves need the CPU or CUDA backend')
+        base.append('-DALAYA_HAIR')
     lisp=[]
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None)
                 or getattr(scene,'volumes',None))
@@ -147,7 +150,7 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
                 run(base+['-DALAYA_ACCEL','-fobjc-arc','metal.mm',obj,'-framework','Metal',
                           '-framework','Foundation','-o',exe])
             elif chosen=='cuda':
-                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,'-arch=native',
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,*[f for f in base if f=='-DALAYA_HAIR'],'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
                 run(base+lisp+['device_reference.cpp',obj,'-o',exe])

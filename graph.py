@@ -81,6 +81,28 @@ class Bulk:
 
 
 @dataclass(frozen=True)
+class Curves:
+    """Hair or fur: strands with a radius from a .hair file, drawn without polygons."""
+    file: Path
+    width: float=1.       # multiplies the thickness in the file
+    variation: float=0.   # random difference in absorption between strands
+
+    @classmethod
+    def parse(cls,items,folder):
+        p=prop(items,'file','width variation')
+        name=one(p['file'])
+        if not isinstance(name,str) or not name: raise ValueError('invalid curves filename')
+        c=cls((folder/name).resolve(),scalar(p.get('width',[1])),scalar(p.get('variation',[0])))
+        if not 0<c.width<=1000 or not 0<=c.variation<=1:
+            raise ValueError('curves width must be in (0, 1000] and variation in [0, 1]')
+        return c
+
+
+def has_curves(scene):
+    return isinstance(scene,Graph) and any(isinstance(d,Curves) for _,_,d in scene.flatten())
+
+
+@dataclass(frozen=True)
 class Blob:
     iso: float
     balls: tuple
@@ -336,12 +358,16 @@ def read_graph(root,path):
             volumes[name]=Volume.parse(items,path.parent)
         elif kind in ('object','instance','group'):
             required={'instance':'source','group':'children','object':''}[kind]
-            opt={'instance':'material','group':'','object':'material sdf mesh radius blob blob-bulk'}[kind]
+            opt={'instance':'material','group':'','object':'material sdf mesh radius blob blob-bulk curves'}[kind]
             p=prop(items,required,'offset rotate scale '+opt)
             s=scalar(p.get('scale',[1]))
             if s<=0: raise ValueError('invalid scale')
             if kind=='object':
-                if 'blob-bulk' in p:
+                if 'curves' in p:
+                    if root[1][1]!='0.3' or {'mesh','sdf','blob','blob-bulk','radius'} & p.keys():
+                        raise ValueError('curves requires v0.3 and exclusive geometry')
+                    data=Curves.parse(p['curves'],path.parent)
+                elif 'blob-bulk' in p:
                     if root[1][1]!='0.3' or {'mesh','sdf','blob','radius'} & p.keys():
                         raise ValueError('blob-bulk requires v0.3 and exclusive geometry')
                     data=Bulk.parse(p['blob-bulk'],path.parent)
@@ -366,6 +392,9 @@ def read_graph(root,path):
     graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade,clamp)
     if not cam or not cfg or not lights or not list(graph.flatten()):
         raise ValueError('expected camera, render, lights and objects')
+    for _,mat,data in graph.flatten():
+        if isinstance(data,Curves) and any(mat in d for d in (ior,shaders,bumps,displacements)):
+            raise ValueError('curves need a material without ior, shader, bump or displacement')
     return graph
 
 
@@ -415,6 +444,9 @@ def write_graph(g,path):
         elif isinstance(data,Bulk):
             file=quote(os.path.relpath(data.file,path.parent))
             line+=f' (blob-bulk (file {file})(format {data.fmt})(weight {data.weight})(threshold {data.threshold})(group {data.group}))'
+        elif isinstance(data,Curves):
+            file=quote(os.path.relpath(data.file,path.parent))
+            line+=f' (curves (file {file}) (width {data.width}) (variation {data.variation}))'
         elif isinstance(data,Blob):
             line+=f' (blob (iso {data.iso})'
             for pos,axes,power,weight in data.balls:
@@ -471,6 +503,7 @@ def compile_graph(g,generate,vec,num):
     blobs=[]
     bulk=[]
     loaders=[]
+    hair=[]
     for w,mat,data in g.flatten():
         idx=list(g.materials).index(mat) if mat else -1
         disp_amp=g.displacements.get(mat,(None,None,0.,0.))[2]
@@ -479,6 +512,9 @@ def compile_graph(g,generate,vec,num):
             width={'xyzs':4,'xyzsw':5,'xyzs3r3':9}[data.fmt]
             loaders.append(f'blobFields.emplace_back(Placement{tr},1.f,readBulk(files[{len(bulk)}],{width},{num(data.weight)}),{num(disp_amp)});')
             bulk.append(data.file)
+        elif isinstance(data,Curves):
+            if not data.file.is_file(): raise FileNotFoundError(data.file)
+            hair.append((tr,data))
         elif isinstance(data,Blob):
             balls=['{'+','.join((vec(pos),vec(axes),vec(power),num(weight)))+'}'
                    for pos,axes,power,weight in data.balls]
@@ -507,4 +543,8 @@ def compile_graph(g,generate,vec,num):
         table('BlobField','blobFields',blobs)
         lines.append('#endif')
     table('Implicit','implicits',fields)
+    if hair:
+        table('Placement','hairPlacements',[tr for tr,_ in hair])
+        table('F','hairShape',[vec((c.width,c.variation,0)) for _,c in hair])
+        paths.extend(c.file for _,c in hair)
     return '\n'.join(lines)+'\n',paths

@@ -359,3 +359,36 @@ python3 test_lens.py cuda                             # 検査
 `.pfm` は明るさを丸める前の 32 ビット画像で、OpenCV などでも読める。
 `./alaya clouds` にもレンズと現像が効く。動画で auto を使うと、コマごとに明るさが揺れることがある。
 ブラウザの編集画面の速い表示には、レンズも現像も反映されない。
+
+## 毛 — curves（CPU / CUDA）
+
+髪や毛皮を、太さのある曲線のまま描く。ポリゴンには変換しない。v0.3 の object の形状として指定する。
+
+```lisp
+(material "brown fur" (color .30 .105 .032) (roughness .38) (metallic 0))
+(object "fur" (material "brown fur") (curves (file "body.hair") (variation .35)))
+```
+
+| curves の指定 | 意味 |
+|---|---|
+| file | `.hair` ファイル（Cem Yuksel の HAIR 形式）。シーンからの相対パス。点と太さ（直径）を読み、色と透明度は使わない。座標は OBJ と同じくローカル Z 上向き |
+| width | 太さの倍率。省くと 1 |
+| variation | 1 本ごとの色の濃さのばらつき（0〜1）。省くと 0 |
+
+- material の color は、毛がたくさん集まったときのおよその色。roughness はつやの広がりで、髪は .2〜.35、
+  ぬいぐるみは .35〜.5 が目安。metallic は無視する。ior、shader、bump、displacement は併用できない。
+- 反射は Chiang ほか 2016 の式（表面の反射、透過、内部反射）。明るい色の毛は光が何度も抜けるので、
+  render の depth を 8 以上にする。小さいと暗くなる。
+- offset、rotate、scale、group、instance が使える。scale は太さにもかかる。instance は毛の本数だけメモリが増える。
+- 物体の表面から出た光線は 0.00045 だけ離れた所から始まる。毛の半径がこれより十分大きくなる長さの単位を選ぶ
+  （人の髪ならセンチメートル。メートルでは根元の影が抜ける）。
+- 未対応: Metal、`./alaya clouds`、MCP。
+
+`./alaya fur` は OBJ の表面に毛を生やして `.hair` を作る。面の向きは外向きにそろえておく。
+
+```sh
+./alaya fur body.obj body.hair --count 80000 --length .25 --radius .005 --curl .03 --clump .5
+python3 examples/teddy/make.py                                   # クマの形と毛を作る
+BACKEND=cuda ./alaya examples/teddy/Teddy.alaya build/Teddy.png
+python3 test_hair.py cuda                                        # 検査
+```
