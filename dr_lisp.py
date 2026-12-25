@@ -281,12 +281,13 @@ def header(scene, *, metal=False):
     if clash:
         raise ValueError(f"{clash.pop().name} is used as a material and as a volume")
     translated = translate(used)
-    ids, args, lines = {}, {}, []
+    ids, args, bodies, lines = {}, {}, {}, []
     for index, file in enumerate(used):
         name, code = translated[file]
         ids[file] = index
         kind = "volume" if any(file == entry[0] for entry in volumes.values()) else "surface"
         args[file], body = rewrite(name, code, kind)
+        bodies[file] = body
         if metal:
             body = metal_body(name, body)
         lines.append(f"namespace shader{index} {{  // {file.name}\n{body}\n}}")
@@ -294,7 +295,10 @@ def header(scene, *, metal=False):
     for material, (file, _) in resolved.items():
         lines.append(f"    case {slots.index(material)}: return {ids[file]};")
     lines.append("    default: return -1;\n  }\n}")
-    lines.append("FN void run(int slot, LOCAL Context *sgv) {\n  switch (slot) {")
+    lit = [slots.index(m) for m, (file, _) in resolved.items()
+           if re.search(r"\b(?:lightsel|diffuse|specular|phong)_\(", bodies[file])]
+    lines.append("FN bool usesLights(int slot) { return " + (" || ".join(f"slot == {i}" for i in lit) or "false") + "; }")
+    lines.append("FN_ONCE void run(int slot, LOCAL Context *sgv) {\n  switch (slot) {")
     param_store = "store" if metal else "surfaceArgs"
     bound = [(slots.index(material), material, *entry) for material, entry in resolved.items()]
     if volumes:

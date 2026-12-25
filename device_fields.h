@@ -23,7 +23,7 @@ FN float sdMin(float a,float b,float k){
 FN DObject dFrameObject(Scene g,int id){
   DObject w=dObject(id);
 #ifdef ALAYA_WAVE_BATCH
-  if(w.dispAmp>0.f){
+  if(D_DISPLACED && w.dispAmp>0.f){
     w.dispAmp=g.wave.amp; w.dispLip=g.wave.lip; w.dispFreq=g.wave.freq;
     w.dispPhase=g.wave.phase; w.dispCrest=g.wave.crest;
     w.dispAngle=g.wave.angle; w.dispDetail=g.wave.detail;
@@ -56,7 +56,7 @@ FN float dDensity(Scene g,DObject w,F p){
   return sum;
 }
 FN float dDeriv(float x,float e,float r){return e*copysign(dPow(x,e-1.f),x)/r;}
-FN float dBlobDistance(Scene g,DObject w,F p){
+FN_ONCE float dBlobDistance(Scene g,DObject w,F p){
   DCell c=g.cells[g.ids[w.first]];
   while(c.first>=0){
     F mid=c.center;
@@ -74,7 +74,7 @@ FN float dBlobDistance(Scene g,DObject w,F p){
   }
   return (w.iso-density)/fmax(length3(grad),1e-8f);
 }
-FN float dDisplacement(DObject w,F p){
+FN_ONCE float dDisplacement(DObject w,F p){
   if(w.dispAmp<=0.f)return 0.f;
   float a=w.dispAngle*.0174533f,ca=cos(a),sa=sin(a);
   float qx=ca*p.x-sa*p.z,qz=sa*p.x+ca*p.z,k=6.2831853f*w.dispFreq;
@@ -139,7 +139,7 @@ FN bool dSlab(float p,float d,float h,LOCAL float &a,LOCAL float &b){
   a=fmax(a,fmin(x,y)); b=fmin(b,fmax(x,y));
   return a<b;
 }
-FN float dTree(Scene g,DObject w,F o,F d,float limit){
+FN_ONCE float dTree(Scene g,DObject w,F o,F d,float limit){
   // One pending sibling cursor per level. The host builder caps depth at 12.
   int pending[13],top=0,node=g.ids[w.first];
   int root=node;
@@ -169,14 +169,14 @@ FN float dTree(Scene g,DObject w,F o,F d,float limit){
     if(!top)return -1.f;
   }
 }
-FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
+FN_ONCE Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
   for(int i=0;i<D_OBJECTS;i++){
     DObject w=dFrameObject(g,i);
     F q=origin-w.offset;
     F o=dLocal(w,q),d=dLocal(w,ray);
     float t;
-    if(w.count){
-      if(w.dispAmp>0.f){
+    if(D_BLOBS && w.count){
+      if(D_DISPLACED && w.dispAmp>0.f){
         DCell root=g.cells[g.ids[w.first]];
 #ifdef ALAYA_WAVE_BATCH
         // The static single-leaf tree was built without the host margin.
@@ -228,7 +228,7 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
       float end=fmin(hit.dist,-b+sqrt(disc));
       if(t>=end)continue;
       bool found=false;
-      if(w.dispAmp>0.f){
+      if(D_DISPLACED && w.dispAmp>0.f){
         float lo=t,hi=end, speed=length3(d);
         float stepLocal=fmax(.0001f,fmin(.05f,.25f/(1.f+w.dispAmp*w.dispLip)));
         int count=int(ceil((hi-lo)*speed/stepLocal));if(count<1)count=1;if(count>32768)count=32768;
@@ -257,17 +257,17 @@ FN Hit dTrace(Scene g,F origin,F ray,Hit hit,bool shadow){
   }
   return hit;
 }
-FN F dNormal(Scene g,int id,F p){
+FN_ONCE F dNormal(Scene g,int id,F p){
   DObject w=dFrameObject(g,id);
   F q=dLocal(w,p-w.offset),n={0,0,0};
-  if(w.dispAmp>0.f){
+  if(D_DISPLACED && w.dispAmp>0.f){
     float eps=.00015f/w.scale;F x={eps,0,0},y={0,eps,0},z={0,0,eps};
     n={dDisplacedField(g,w,id,q+x)-dDisplacedField(g,w,id,q-x),
        dDisplacedField(g,w,id,q+y)-dDisplacedField(g,w,id,q-y),
        dDisplacedField(g,w,id,q+z)-dDisplacedField(g,w,id,q-z)};
     return norm({dp(w.x,n),dp(w.y,n),dp(w.z,n)});
   }
-  if(w.count){
+  if(D_BLOBS && w.count){
     DCell c=g.cells[g.ids[w.first]];
     while(c.first>=0){
       F mid=c.center;

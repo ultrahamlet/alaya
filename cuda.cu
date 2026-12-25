@@ -14,6 +14,9 @@ using namespace std;
 #ifdef ALAYA_CUDA_TREE
 #include "cuda_tree.cuh"
 #endif
+#ifdef ALAYA_RT
+#include "rt_host.hpp"
+#else
 template<int Samples>
 __global__ void launch(Scene g, Camera c, F *rgb, int start) {
   int j = int(blockIdx.x * blockDim.x + threadIdx.x);
@@ -22,6 +25,7 @@ __global__ void launch(Scene g, Camera c, F *rgb, int start) {
   F val = renderPixel(g, c, j, start, start + Samples < c.spp ? start + Samples : c.spp);
   rgb[j] = start ? rgb[j] + val : val;
 }
+#endif
 void check(cudaError_t e) {
   if (e != cudaSuccess)
     throw runtime_error(cudaGetErrorString(e));
@@ -92,6 +96,17 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   check(cudaMemcpyToSymbol(cloud::deviceDensity,&gridDensity,sizeof(gridDensity)));
   check(cudaMemcpyToSymbol(cloud::deviceSunlight,&gridSunlight,sizeof(gridSunlight)));
 #endif
+#ifdef ALAYA_RT
+  rt::Tracer tracer(t
+#ifdef ALAYA_HAIR
+                    , hair
+#endif
+                    );
+  if (const char *list = getenv("ALAYA_RT_FRAMES")) {
+    rt::Film(tracer, c.w, c.h).shoot(list, scene, c);
+    c.spp = 1;   // the usual output is only a sketch then
+  }
+#endif
   bool singleSample = false;
 #ifdef D_GRAPH
   // Optimized CUDA code can drop samples when a warp diverges in Blob tracing.
@@ -115,11 +130,15 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
     batch.start();
 #endif
   for (int i = 0; i < c.spp; i += singleSample ? 1 : 4) {
+#ifdef ALAYA_RT
+    tracer.run({scene, c, out, i, min(c.spp, i + (singleSample ? 1 : 4)), 0, rtAperture_, rtFocus_, nullptr, nullptr, nullptr, nullptr, c, tracer.top});
+#else
     if (singleSample)
       launch<1><<<(rgb.size() + 127) / 128, 128>>>(scene, c, out, i);
     else
       launch<4><<<(rgb.size() + 127) / 128, 128>>>(scene, c, out, i);
     check(cudaGetLastError());
+#endif
 #ifndef ALAYA_WAVE_BATCH
     check(cudaDeviceSynchronize());
 #endif

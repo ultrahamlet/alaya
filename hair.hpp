@@ -13,6 +13,25 @@ FN float hairBox(DEV const Bounds &b, F o, F inv, float end) {
   return n <= f * 1.000001f ? n : 1e30f;
 }
 
+// Closest approach of the ray and the axis. The fibre is a ribbon turned to the ray, so there is
+// no surface to hit twice; the BSDF knows the round cross-section.
+FN bool hitSegment(HairSegment q, F o, F d, float end, LOCAL float &t, LOCAL float &u, LOCAL float &v) {
+  const F e = q.b - q.a, w = o - q.a;
+  const float de = dp(d, e), ee = dp(e, e), dw = dp(d, w), ew = dp(e, w), den = ee - de * de;
+  const float s = den > 1e-12f * ee ? sat((ew - de * dw) / den) : 0.f;
+  t = de * s - dw;
+  const F off = w + d * t - e * s;
+  const float r = q.ra + (q.rb - q.ra) * s, d2 = dp(off, off);
+  if (!(t > 0 && t < end && d2 < r * r)) return false;
+  // A path that leaves a fibre starts inside it: ignore the segments around the origin.
+  const float s0 = ee > 0 ? sat(ew / ee) : 0.f, r0 = q.ra + (q.rb - q.ra) * s0;
+  const F from = w - e * s0;
+  u = (dp(off, cp(e, d)) > 0 ? -1.f : 1.f) * fmin(.9999f, sqrt(d2) / r);
+  v = s;
+  return dp(from, from) >= 1.21f * r0 * r0;
+}
+
+#ifndef ALAYA_RT_DEVICE
 // The builder keeps the tree at most 60 levels deep. The loops have one exit each: nvcc 12.9 -O3
 // makes wrong code when rays of a warp return from inside the nested loops.
 FN Hit intersectHair(Scene g, F o, F d, Hit hit, bool shadow) {
@@ -23,26 +42,13 @@ FN Hit intersectHair(Scene g, F o, F d, Hit hit, bool shadow) {
     node = -1;
     if (b.l < 0) {
       for (int i = b.first; i < b.last; i++) {
-        const HairSegment q = g.hair[i];
-        // Closest approach of the ray and the axis. The fibre is a ribbon turned to the ray, so
-        // there is no surface to hit twice; the BSDF knows the round cross-section.
-        const F e = q.b - q.a, w = o - q.a;
-        const float de = dp(d, e), ee = dp(e, e), dw = dp(d, w), ew = dp(e, w), den = ee - de * de;
-        const float s = den > 1e-12f * ee ? sat((ew - de * dw) / den) : 0.f;
-        const float t = de * s - dw;
-        const F off = w + d * t - e * s;
-        const float r = q.ra + (q.rb - q.ra) * s, d2 = dp(off, off);
-        if (t > 0 && t < hit.dist && d2 < r * r) {
-          // A path that leaves a fibre starts inside it: ignore the segments around the origin.
-          const float s0 = ee > 0 ? sat(ew / ee) : 0.f, r0 = q.ra + (q.rb - q.ra) * s0;
-          const F from = w - e * s0;
-          if (dp(from, from) >= 1.21f * r0 * r0) {
-            hit.index = hairIndex;
-            hit.segment = i;
-            hit.dist = t;
-            hit.u = (dp(off, cp(e, d)) > 0 ? -1.f : 1.f) * fmin(.9999f, sqrt(d2) / r);
-            hit.v = s;
-          }
+        float t, u, v;
+        if (hitSegment(g.hair[i], o, d, hit.dist, t, u, v)) {
+          hit.index = hairIndex;
+          hit.segment = i;
+          hit.dist = t;
+          hit.u = u;
+          hit.v = v;
         }
       }
       if (shadow && hit.index == hairIndex) size = 0;
@@ -65,6 +71,7 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
   if (shadow && hit.index >= 0) return hit;
   return intersectHair(g, o, d, hit, shadow);
 }
+#endif
 
 // ---- BSDF. x is the fibre axis, z the viewing direction without its part along the axis.
 FN float hairRoot(float x) { return sqrt(fmax(0.f, x)); }
@@ -156,7 +163,7 @@ FN void hairTilt(LOCAL const HairLobes &q, int p, LOCAL float &s, LOCAL float &c
   }
 }
 // The weight includes the cosine.
-FN Eval evaluateHair(LOCAL const HairLobes &q, F l) {
+FN_ONCE Eval evaluateHair(LOCAL const HairLobes &q, F l) {
   const float si = dp(l, q.x), ci = hairRoot(1 - si * si), phi = atan2(dp(l, q.y), dp(l, q.z));
   Eval r = {{0, 0, 0}, 0};
   for (int p = 0; p < 4; p++) {

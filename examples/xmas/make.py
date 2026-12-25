@@ -362,7 +362,7 @@ x = -SIDE+.6
 while x < SIDE-4:                              # wainscot panels
     for a, b in (((x, 2.1), (x+4.0, 2.35)), ((x, 6.6), (x+4.0, 6.85)), ((x, 2.1), (x+.25, 6.85)), ((x+3.75, 2.1), (x+4.0, 6.85))): box('trim', (a[0], BACK-.24, a[1]), (b[0], BACK-.08, b[1]), .07)
     x += 4.75
-for a, b in (((WX0-.6, WZ0-.5), (WX1+.6, WZ0)), ((WX0-.6, WZ1), (WX1+.6, WZ1+.6)), ((WX0-.6, WZ0), (WX0, WZ1)), ((WX1, WZ0), (WX1+.6, WZ1))): box('trim', (a[0], BACK-.30, a[1]), (b[0], BACK+.3, b[1]), .06)
+for a, b in (((WX0-.6, WZ0-.5), (WX1+.6, WZ0+.02)), ((WX0-.6, WZ1-.02), (WX1+.6, WZ1+.6)), ((WX0-.6, WZ0), (WX0+.02, WZ1)), ((WX1-.02, WZ0), (WX1+.6, WZ1))): box('trim', (a[0], BACK-.30, a[1]), (b[0], BACK+.3, b[1]), .06)
 box('trim', (WX0-.9, BACK-.75, WZ0-.35), (WX1+.9, BACK, WZ0), .08)
 for x in np.linspace(WX0, WX1, 4)[1:-1]: box('trim', (x-.10, BACK+.05, WZ0), (x+.10, BACK+.30, WZ1), .04)
 for z in np.linspace(WZ0, WZ1, 6)[1:-1]: box('trim', (WX0, BACK+.05, z-.10), (WX1, BACK+.30, z+.10), .04)

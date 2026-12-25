@@ -23,6 +23,11 @@ struct Tri {
 };
 bool g_smooth = false;
 bool g_fast = false;   // decided in main; the scalar BVH is not built when set
+#ifdef ALAYA_RT
+const bool g_rt = true;    // OptiX builds its own trees
+#else
+const bool g_rt = false;
+#endif
 vector<Tri> tris;
 struct Node {
   double lo[3] = {1e20, 1e20, 1e20}, hi[3] = {-1e20, -1e20, -1e20};
@@ -178,7 +183,7 @@ void load(string path,bool defer=false) {
     }
   }
   if(defer) return;
-  if (!g_fast) build(0, tris.size());
+  if (!g_fast && !g_rt) build(0, tris.size());
   cerr << tris.size() << " triangles\n";
 }
 #include "path.h"
@@ -297,7 +302,7 @@ int main(int argc, char **argv) try {
   tris.swap(combined);
   vector<Tri>().swap(combined);
   g_smooth=true;
-  if(!tris.empty() && !g_fast) build(0,tris.size());
+  if(!tris.empty() && !g_fast && !g_rt) build(0,tris.size());
 #else
 #ifdef ALAYA_SDF
   if(string(argv[1])!="-")
@@ -351,7 +356,12 @@ int main(int argc, char **argv) try {
   vector<HairSegment> hair;
   for (size_t i = 0; i < hairFiles; ++i)
     hairhost::load(argv[argc - hairFiles + i], hairPlacements[i], hairShape[i].x, hairShape[i].y, hair);
+#ifdef ALAYA_RT
+  const vector<Bounds> hairNodes;
+  if (hair.empty()) throw runtime_error("the .hair files have no segments");
+#else
   const vector<Bounds> hairNodes = hairhost::build(hair);
+#endif
   cerr << hair.size() << " hair segments, "
        << chrono::duration<double>(chrono::steady_clock::now() - hairStart).count() << " seconds load and BVH build\n";
 #endif
@@ -367,7 +377,7 @@ int main(int argc, char **argv) try {
 #endif
 #ifdef GPU
   // Empty BVH leaf for scenes made entirely of implicit surfaces.
-  if(b.empty()){
+  if(b.empty() && !g_rt){
     b.push_back({{-1,-1,-1},{1,1,1},0,0,-1,-1});
     t.push_back({});
   }

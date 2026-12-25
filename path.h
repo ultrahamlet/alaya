@@ -9,11 +9,19 @@ using namespace metal;
 #elif defined(__CUDACC__)
 #define DEV
 #define LOCAL
+#ifdef ALAYA_RT_DEVICE
+#define FN __device__ inline
+#define FN_ONCE __device__ __noinline__   // OptiX compiles forever when these are copied to every caller
+#else
 #define FN __host__ __device__ inline
+#endif
 #else
 #define DEV
 #define LOCAL
 #define FN static inline
+#endif
+#ifndef FN_ONCE
+#define FN_ONCE FN
 #endif
 struct F {
   float x, y, z;
@@ -122,6 +130,21 @@ float displacementStepScale(int slot);
 #ifdef ALAYA_FAST_ISECT
 Hit fastIntersect(const void *bvh, F o, F d, float maxT, bool shadow);
 #endif
+#ifdef ALAYA_RT_DEVICE
+#ifdef ALAYA_APERTURE   // the lens is a launch parameter, so films can change it
+FN float rtAperture();
+FN float rtFocus();
+#undef ALAYA_APERTURE
+#undef ALAYA_FOCUS
+#define ALAYA_APERTURE rtAperture()
+#define ALAYA_FOCUS rtFocus()
+#endif
+FN_ONCE Hit optixHit(F o, F d, float maxT, bool shadow);   // rt.cu, on the RT cores
+FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
+  const Hit hit = optixHit(o, d, maxT, shadow);
+  return shadow && hit.index >= 0 ? hit : dTrace(g, o, d, hit, shadow);
+}
+#else
 // Balanced median splits keep traversal depth below 48.
 #ifdef ALAYA_HAIR
 FN Hit intersectSolids(Scene g, F o, F d, float maxT, bool shadow) {   // hair.hpp adds the fibres
@@ -182,6 +205,7 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
   return hit;
 #endif
 }
+#endif
 FN float hash3(F v) {
   unsigned h = unsigned(int(v.x)) * 1597334677u ^
                unsigned(int(v.y)) * 3812015801u ^
@@ -205,7 +229,7 @@ struct Mat {
   float rough, metallic;
   float ior;   // 0 = opaque; otherwise glass with this index relative to outside
 };
-FN Mat surface(int m, F p, F n, float textureStrength) {
+FN_ONCE Mat surface(int m, F p, F n, float textureStrength) {
   Mat a = {{.83f, .74f, .57f}, .79f, 0};
   float v = 0;
   if (m == 0 || m == 1 || m == 2 || m == 9) {
@@ -248,7 +272,7 @@ struct Eval {
   F weight;
   float pdf;
 };
-FN Eval evaluateBSDF(Mat a, F n, F v, F l, float prob) {
+FN_ONCE Eval evaluateBSDF(Mat a, F n, F v, F l, float prob) {
   F h = norm(l + v);
   float nv = fmax(.0001f, dp(n, v)), nl = sat(dp(n, l)), nh = sat(dp(n, h)),
         vh = fmax(.0001f, dp(v, h));
@@ -415,7 +439,7 @@ FN F outwardNormal(Scene g, Hit hit, F p) {
 }
 
 // Light reaching o along l. Glass tints shadow rays but does not bend them.
-FN F solidThrough(Scene g, F o, F l, float end) {
+FN_ONCE F solidThrough(Scene g, F o, F l, float end) {
   Hit h = intersectScene(g, o, l, end, true);
   if (h.index < 0) return {1, 1, 1};
   if (glassMaterial(g, h).ior <= 0) return {0, 0, 0};
