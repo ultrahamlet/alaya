@@ -545,9 +545,9 @@ FN F outwardNormal(Scene g, Hit hit, F p) {
 }
 
 #ifdef ALAYA_SPHERES
-constexpr int glassLimit = 64;   // spray and dew: many drops in a row
+enum { glassLimit = 64 };   // spray and dew: many drops in a row
 #else
-constexpr int glassLimit = 16;
+enum { glassLimit = 16 };   // Metal has no constexpr outside functions
 #endif
 // Light reaching o along l. Glass tints shadow rays but does not bend them. clear: nothing at all in between.
 FN_ONCE F solidThrough(Scene g, F o, F l, float end, LOCAL bool &clear) {
