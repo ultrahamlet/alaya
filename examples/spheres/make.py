@@ -34,17 +34,18 @@ def dew():
         r = lambda j, t: (t/turns)**.93*out[j % n]*(1+.012*math.sin(j*5.1+t*3))
         p, q = bend(np.array(a0), np.array(r(i, t))), bend(np.array(a1), np.array(r(i+1, t+1/n))); s = np.linspace(0, 1, 14)[:, None]; w = np.linalg.norm(q-p)
         c = p+(q-p)*s; c[:, 2] -= .10*w*w**.3*(4*s*(1-s))[:, 0]*R.uniform(.5, 1.5); c[:, 1] += .012*w*(4*s*(1-s))[:, 0]*R.normal(); lines.append((c, 'spiral'))
-    strands, P, Q = [], [], []
+    strands, P, Q = [], [], []; D = np.random.default_rng(8)
     for c, kind in lines:
         strands.append([(*p, .0042 if kind == 'radial' else .0026) for p in c])
-        d = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]); at = R.uniform(0, .1); last = 0
+        d = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]); at = D.uniform(0, .1); last = 0
         while True:                            # drops side by side on the thread, large ones where it hangs lowest
             u = at/d[-1]; low = 4*u*(1-u) if kind == 'spiral' else .35
-            r = min(.15, .021*math.exp(R.normal()*.45)+(.085*low**2*R.uniform(.35, 1) if R.random() < .5 else 0))*(1 if kind == 'spiral' else .72)
-            at += r+last+(R.exponential(.03) if R.random() < .7 else R.exponential(.12)) + (R.exponential(.16) if kind == 'radial' else 0)
+            r = min(.062, .021*math.exp(D.normal()*.38)+(.030*low**2*D.uniform(.3, 1) if D.random() < .5 else 0))*(1 if kind == 'spiral' else .72)
+            at += r+last+(D.exponential(.03) if D.random() < .7 else D.exponential(.12)) + (D.exponential(.16) if kind == 'radial' else 0)
             if at+r > d[-1]: break
             p = np.array([np.interp(at, d, c[:, k]) for k in range(3)]); P.append(p-(0, 0, .35*r)); Q.append(r); last = r
     P, Q = np.array(P), np.array(Q)
+    R.bit_generator.advance(38972)        # the grass does not depend on the drops
     # where threads cross, drops of two threads would overlap: keep the larger one
     keep = np.ones(len(P), bool); cell = {}
     for i in np.argsort(-Q):
