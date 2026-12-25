@@ -23,6 +23,11 @@ struct Tri {
 };
 bool g_smooth = false;
 bool g_fast = false;   // decided in main; the scalar BVH is not built when set
+#ifdef ALAYA_RT
+const bool g_rt = true;    // OptiX builds its own trees
+#else
+const bool g_rt = false;
+#endif
 vector<Tri> tris;
 struct Node {
   double lo[3] = {1e20, 1e20, 1e20}, hi[3] = {-1e20, -1e20, -1e20};
@@ -178,17 +183,26 @@ void load(string path,bool defer=false) {
     }
   }
   if(defer) return;
-  if (!g_fast) build(0, tris.size());
+  if (!g_fast && !g_rt) build(0, tris.size());
   cerr << tris.size() << " triangles\n";
 }
 #include "path.h"
 #ifdef ALAYA_FAST_ISECT
 #if !defined(ALAYA_SDF) && !defined(ALAYA_GRAPH) && !defined(D_GRAPH) && !defined(ALAYA_LISP) && \
     !defined(ALAYA_VOLUMES) && !defined(ALAYA_APERTURE) && !defined(ALAYA_DISTORTION_A) && \
-    !defined(ALAYA_WAVE_BATCH) && !defined(ALAYA_HEAT_HAZE)
+    !defined(ALAYA_WAVE_BATCH) && !defined(ALAYA_HEAT_HAZE) && !defined(ALAYA_MORE_GEOMETRY)
 #define ALAYA_FAST_WAVE
 #endif
 #include "fastcpu.hpp"
+#endif
+#ifdef ALAYA_HAIR
+#include "hair_host.hpp"
+#endif
+#ifdef ALAYA_SPHERES
+#include "sphere_host.hpp"
+#endif
+#ifdef ALAYA_INSTANCES
+#include "instance_host.hpp"
 #endif
 #include <chrono>
 #if defined(__APPLE__) || defined(__linux__)
@@ -209,6 +223,15 @@ void gpuRun(const vector<Primitive> &, const vector<Bounds> &, Camera,
 #endif
 #ifdef ALAYA_MV_GPU
             ,const vector<F>&,const vector<F>&,const vector<VolumeLayer>&,const vector<VolumeLight>&,const vector<float>&,F
+#endif
+#ifdef ALAYA_HAIR
+            ,const vector<HairSegment>&,const vector<Bounds>&
+#endif
+#ifdef ALAYA_SPHERES
+            ,const vector<Sphere>&,const vector<Bounds>&
+#endif
+#ifdef ALAYA_INSTANCES
+            ,const vector<Part>&,const vector<Instance>&,const vector<Bounds>&
 #endif
             );
 static_assert(sizeof(DBall)==80 && sizeof(DCell)==28,"GPU tree layout");
@@ -234,12 +257,33 @@ int main(int argc, char **argv) try {
   if (H < 32 || H > 4096 || spp < 1 || spp > 4096 || depth < 0 || depth > 12)
     throw runtime_error("settings");
 #ifdef ALAYA_GRAPH
+#ifdef ALAYA_INSTANCES
+  // The last arguments are the shared meshes, the shared files of curves and spheres, and the placements.
+#ifdef ALAYA_HAIR
+  argc-=int(partHair.size());
+#endif
+#ifdef ALAYA_SPHERES
+  argc-=int(partSpheres.size());
+#endif
+  argc-=int(partMeshes.size())+1;
+  char **partFiles=argv+argc;
+#endif
+#ifdef ALAYA_HAIR
+  const size_t hairFiles=hairPlacements.size();
+#else
+  const size_t hairFiles=0;
+#endif
+#ifdef ALAYA_SPHERES
+  const size_t sphereFiles=spherePlacements.size();
+#else
+  const size_t sphereFiles=0;
+#endif
 #ifdef ALAYA_BULKS
-  if(size_t(argc)!=13+placements.size()+ALAYA_BULKS) throw runtime_error("bulk arguments");
+  if(size_t(argc)!=13+placements.size()+ALAYA_BULKS+hairFiles+sphereFiles) throw runtime_error("bulk arguments");
   auto bulkStart=chrono::steady_clock::now();
   loadBulkFiles(argv+13+placements.size());
 #else
-  if(size_t(argc)!=13+placements.size()) throw runtime_error("mesh arguments");
+  if(size_t(argc)!=13+placements.size()+hairFiles+sphereFiles) throw runtime_error("mesh arguments");
 #endif
 #ifdef ALAYA_CUDA_TREE
   // The packed argument format requires every field to use the same builder.
@@ -263,11 +307,10 @@ int main(int argc, char **argv) try {
   }
 #endif
   vector<Tri> combined;
-  for(size_t i=0;i<placements.size();++i){
-    auto &tr=placements[i];
+  auto place=[&](const char *path,const Placement &tr){
     g_smooth=false;
     tris.clear();
-    load(argv[13+i],true);
+    load(path,true);
     auto rotate=[&](V p){
       F f=tr.rotate(narrow(p));
       return V{f.x,f.y,f.z};
@@ -282,11 +325,12 @@ int main(int argc, char **argv) try {
       if(tr.material>=0) a.mat=12+tr.material;
       combined.push_back(a);
     }
-  }
+  };
+  for(size_t i=0;i<placements.size();++i) place(argv[13+i],placements[i]);
   tris.swap(combined);
   vector<Tri>().swap(combined);
   g_smooth=true;
-  if(!tris.empty() && !g_fast) build(0,tris.size());
+  if(!tris.empty() && !g_fast && !g_rt) build(0,tris.size());
 #else
 #ifdef ALAYA_SDF
   if(string(argv[1])!="-")
@@ -295,9 +339,10 @@ int main(int argc, char **argv) try {
 #endif
   vector<Primitive> t;
   vector<Bounds> b;
-  for (auto &a : tris)
-    t.push_back({narrow(a.a), narrow(a.e), narrow(a.f), a.mat,
-                 narrow(a.na), narrow(a.nb), narrow(a.nc)});
+  auto shrink = [](const Tri &a) {
+    return Primitive{narrow(a.a), narrow(a.e), narrow(a.f), a.mat, narrow(a.na), narrow(a.nb), narrow(a.nc)};
+  };
+  for (auto &a : tris) t.push_back(shrink(a));
   for (auto &a : nodes)
     b.push_back({narrow({a.lo[0], a.lo[1], a.lo[2]}),
                  narrow({a.hi[0], a.hi[1], a.hi[2]}), a.start, a.end, a.left,
@@ -335,6 +380,114 @@ int main(int argc, char **argv) try {
     cerr << wide->seconds << " seconds BVH build, " << wide->nodes.size() << " wide nodes\n";
   }
 #endif
+#ifdef ALAYA_HAIR
+  auto hairStart = chrono::steady_clock::now();
+  vector<HairSegment> hair;
+  for (size_t i = 0; i < hairFiles; ++i)
+    hairhost::load(argv[argc - sphereFiles - hairFiles + i], hairPlacements[i], hairShape[i].x, hairShape[i].y, hair);
+  vector<Bounds> hairNodes;
+#ifdef ALAYA_INSTANCES
+  if (!hairFiles) hairNodes.push_back({{-1, -1, -1}, {1, 1, 1}, 0, 0, -1, -1});   // all fibres are in shared parts
+  else
+#endif
+  if (hair.empty()) throw runtime_error("the .hair files have no segments");
+  else if (!g_rt) hairNodes = hairhost::build(hair);
+  cerr << hair.size() << " hair segments, "
+       << chrono::duration<double>(chrono::steady_clock::now() - hairStart).count() << " seconds load and BVH build\n";
+#endif
+#ifdef ALAYA_SPHERES
+  auto sphereStart = chrono::steady_clock::now();
+  vector<Sphere> spheres;
+  for (size_t i = 0; i < sphereFiles; ++i)
+    spherehost::load(argv[argc - sphereFiles + i], spherePlacements[i], sphereShape[i].width, sphereShape[i].radius, spheres);
+  vector<Bounds> sphereNodes;
+#ifdef ALAYA_INSTANCES
+  if (!sphereFiles) sphereNodes.push_back({{-1, -1, -1}, {1, 1, 1}, 0, 0, -1, -1});   // all spheres are in shared parts
+  else
+#endif
+  if (spheres.empty()) throw runtime_error("the files of (spheres ...) have no spheres");
+  else if (!g_rt) sphereNodes = spherehost::build(spheres);
+  cerr << spheres.size() << " spheres, "
+       << chrono::duration<double>(chrono::steady_clock::now() - sphereStart).count() << " seconds load and BVH build\n";
+#endif
+#ifdef ALAYA_INSTANCES
+  auto partStart = chrono::steady_clock::now();
+  instancehost::Copies copies;
+  size_t partFileCount = partMeshes.size();
+#ifdef ALAYA_HAIR
+  partFileCount += partHair.size();
+#endif
+#ifdef ALAYA_SPHERES
+  partFileCount += partSpheres.size();
+#endif
+  if (b.empty() && !g_fast && !g_rt) b.push_back({{-1, -1, -1}, {1, 1, 1}, 0, 0, -1, -1});   // node 0 is world geometry
+  vector<treehost::Box> partBox(partCount);
+  for (int p = 0; p < partCount; p++) {
+    Part q = {int(t.size()), 0, 0, 0, 0, 0, int(b.size()), 0, 0};
+    vector<Primitive> own;
+    for (size_t i = 0; i < partMeshes.size(); i++)
+      if (partMeshOwner[i] == p) {
+        combined.clear();
+        place(partFiles[i], partMeshes[i]);
+        for (const Tri &a : combined) own.push_back(shrink(a));
+      }
+    vector<treehost::Item> item(own.size());
+    for (size_t i = 0; i < own.size(); i++) {
+      item[i].box = instancehost::boxOf(own[i]);
+      item[i].mid = (item[i].box.lo + item[i].box.hi) * .5f;
+      item[i].id = int(i);
+      partBox[p].add(item[i].box.lo, item[i].box.hi);
+    }
+    if (g_fast) {
+#ifdef ALAYA_FAST_ISECT
+      copies.trees.push_back(own.empty() ? nullptr : fastcpu::buildBvh(own.data(), int(own.size()), workerCount()));
+#endif
+    } else if (!g_rt && !own.empty()) {
+      instancehost::append(b, treehost::build(item, 4), t.size());
+      vector<Primitive> sorted;
+      for (const auto &i : item) sorted.push_back(own[i.id]);
+      own.swap(sorted);
+    }
+    q.tris = int(own.size());
+    t.insert(t.end(), own.begin(), own.end());
+#ifdef ALAYA_HAIR
+    vector<HairSegment> fibres;
+    for (size_t i = 0; i < partHair.size(); i++)
+      if (partHairOwner[i] == p) hairhost::load(partFiles[partMeshes.size() + i], partHair[i], partHairShape[i].x, partHairShape[i].y, fibres);
+    for (const HairSegment &s : fibres) {
+      const F ra = {s.ra, s.ra, s.ra}, rb = {s.rb, s.rb, s.rb};
+      partBox[p].add(s.a - ra, s.a + ra);
+      partBox[p].add(s.b - rb, s.b + rb);
+    }
+    q.hair = int(hair.size());
+    q.hairs = int(fibres.size());
+    q.hairRoot = int(hairNodes.size());
+    if (!g_rt && !fibres.empty()) instancehost::append(hairNodes, hairhost::build(fibres), hair.size());
+    hair.insert(hair.end(), fibres.begin(), fibres.end());
+#endif
+#ifdef ALAYA_SPHERES
+    vector<Sphere> balls;
+    for (size_t i = 0; i < partSpheres.size(); i++)
+      if (partSphereOwner[i] == p) spherehost::load(partFiles[partFileCount - partSpheres.size() + i], partSpheres[i], partSphereShape[i].width, partSphereShape[i].radius, balls);
+    for (const Sphere &s : balls) {
+      const treehost::Box box = spherehost::boxOf(s);
+      partBox[p].add(box.lo, box.hi);
+    }
+    q.ball = int(spheres.size());
+    q.balls = int(balls.size());
+    q.ballRoot = int(sphereNodes.size());
+    if (!g_rt && !balls.empty()) instancehost::append(sphereNodes, spherehost::build(balls), spheres.size());
+    spheres.insert(spheres.end(), balls.begin(), balls.end());
+#endif
+    copies.part.push_back(q);
+  }
+  if (t.size() > 2147483647u || b.size() > 2147483647u) throw runtime_error("too many triangles");
+  vector<Tri>().swap(tris);
+  vector<Tri>().swap(combined);
+  instancehost::place(copies, partFiles[partFileCount], partBox);
+  cerr << copies.list.size() << " copies of " << partCount << " shared parts, " << t.size() << " triangles in memory, "
+       << chrono::duration<double>(chrono::steady_clock::now() - partStart).count() << " seconds load and BVH build\n";
+#endif
   auto start = chrono::steady_clock::now();
 #if defined(ALAYA_FAST_ISECT) && defined(ALAYA_VOLUMES)
   bakeVolumes(workerCount());
@@ -347,7 +500,7 @@ int main(int argc, char **argv) try {
 #endif
 #ifdef GPU
   // Empty BVH leaf for scenes made entirely of implicit surfaces.
-  if(b.empty()){
+  if(b.empty() && !g_rt){
     b.push_back({{-1,-1,-1},{1,1,1},0,0,-1,-1});
     t.push_back({});
   }
@@ -407,6 +560,15 @@ int main(int argc, char **argv) try {
 #endif
 #endif
 #endif
+#ifdef ALAYA_HAIR
+         ,hair,hairNodes
+#endif
+#ifdef ALAYA_SPHERES
+         ,spheres,sphereNodes
+#endif
+#ifdef ALAYA_INSTANCES
+         ,copies.part,copies.list,copies.nodes
+#endif
          );
 #ifdef ALAYA_WAVE_BATCH
   return 0; // batch writer commits each completed frame separately
@@ -425,6 +587,21 @@ int main(int argc, char **argv) try {
   auto worker = [&]() {
     Scene sc{t.data(), b.empty() ? nullptr : b.data()};
     sc.fast = wide;
+#ifdef ALAYA_HAIR
+    sc.hair = hair.data();
+    sc.hairNodes = hairNodes.data();
+#endif
+#ifdef ALAYA_SPHERES
+    sc.spheres = spheres.data();
+    sc.sphereNodes = sphereNodes.data();
+#endif
+#ifdef ALAYA_INSTANCES
+    sc.inst = copies.list.data();
+    sc.instNodes = copies.nodes.data();
+#ifdef ALAYA_FAST_ISECT
+    sc.partTrees = g_fast ? copies.trees.data() : nullptr;
+#endif
+#endif
     for (;;) {
       int u = row++;
       if (u >= H * tilesPerRow)
@@ -442,12 +619,25 @@ int main(int argc, char **argv) try {
   };
 #else
   auto worker = [&]() {
+    Scene sc{t.data(), b.empty() ? nullptr : b.data()};
+#ifdef ALAYA_HAIR
+    sc.hair = hair.data();
+    sc.hairNodes = hairNodes.data();
+#endif
+#ifdef ALAYA_SPHERES
+    sc.spheres = spheres.data();
+    sc.sphereNodes = sphereNodes.data();
+#endif
+#ifdef ALAYA_INSTANCES
+    sc.inst = copies.list.data();
+    sc.instNodes = copies.nodes.data();
+#endif
     for (;;) {
       int y = row++;
       if (y >= H)
         return;
       for (int j = y * W; j < (y + 1) * W; j++)
-        rgb[j] = renderPixel({t.data(), b.empty()?nullptr:b.data()}, cam, j, 0, spp);
+        rgb[j] = renderPixel(sc, cam, j, 0, spp);
     }
   };
 #endif

@@ -8,13 +8,13 @@ from scene_ir import read_scene, Render
 from sdf_render import output
 
 backend=sys.argv[1] if len(sys.argv)>1 else 'reference'
-if backend not in ('metal','cuda','reference'):
-    raise SystemExit('python3 test_phase5.py [reference|metal|cuda]')
+if backend not in ('metal','cuda','optix','reference'):
+    raise SystemExit('python3 test_phase5.py [reference|metal|cuda|optix]')
 with patch('accelerator.subprocess.check_output',return_value='1497\n'):
     try: check_cuda()
     except RuntimeError as e: assert '3072' in str(e)
     else: raise AssertionError('low VRAM not blocked')
-if backend=='cuda':check_cuda()
+if backend in ('cuda','optix'):check_cuda()
 for name in ['Fusion','Studio','Radio','Hybrid','Implicit']:
     scene=read_scene(Path('examples',('Hybrid' if name=='Implicit' else name)+'.alaya'))
     if name=='Implicit':

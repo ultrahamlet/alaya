@@ -508,13 +508,17 @@ FAST_AVX2 static void traceMany(const Bvh &B, const Ray *rays, Hit *hits, int n,
 }  // namespace fastcpu
 
 // Single ray, used by the scalar integrator hooks in path.h.
-Hit fastIntersect(const void *bvh, F o, F d, float maxT, bool shadow) {
+Hit fastTriangles(const void *bvh, F o, F d, float maxT, bool shadow) {
   const fastcpu::Bvh &B = *static_cast<const fastcpu::Bvh *>(bvh);
   Hit hit = {-1, maxT, 0.f, 0.f};
   const float op[3] = {o.x, o.y, o.z}, dp3[3] = {d.x, d.y, d.z},
               iv[3] = {recip(d.x), recip(d.y), recip(d.z)};
   if (shadow) fastcpu::traverse<true>(B, 0, op, iv, dp3, hit);
   else fastcpu::traverse<false>(B, 0, op, iv, dp3, hit);
+  return hit;
+}
+Hit fastIntersect(const void *bvh, F o, F d, float maxT, bool shadow) {
+  const Hit hit = fastTriangles(bvh, o, d, maxT, shadow);
 #ifdef ALAYA_SDF
   if (shadow && hit.index >= 0) return hit;
   return march(o, d, hit);   // implicit surfaces stay on the scalar marcher

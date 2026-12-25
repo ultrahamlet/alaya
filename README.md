@@ -1,5 +1,6 @@
 # Alaya 4.0 preview
 
+[Spheres · dew, spray, snow](ASL.md#球--spherescpu--cuda--optix) · [Area lights](ASL.md#面光源) · [Instances · a forest from one tree](ASL.md#インスタンス) · [Hair and fur · curves drawn without polygons](ASL.md#毛--curvescpu--cuda) · [Teddy](examples/teddy/Teddy.alaya)
 [Phase 7D · Scaling to ten million balls](ASL.md#phase-7d--scaling-experiment)
 [Phase 7B · CPU octree measurements](ASL.md#phase-7b--cpu-octree)
 [Phase 7A · SQM blob-bulk CPU input](ASL.md#phase-7a--sqm-packed-fields) · [50k scene](examples/Bulk50k.alaya)
@@ -230,10 +231,35 @@ CUDA requires nvcc with -arch=native and nvidia-smi. The startup policy requires
 must leave at least 2048 MiB free. This cannot guarantee memory for other
 processes or future LLM requests. Leave CPU selected when sharing a busy GPU.
 
+### RT cores (`BACKEND=optix`)
+
+The same path tracer with triangle and fibre rays on the RT cores of an NVIDIA
+card. SDFs and Blobs are still traced in software. It needs the CUDA setup above,
+a driver with OptiX 8.1 and the OptiX headers, which are not part of this
+repository (NVIDIA licence):
+
+```sh
+git clone -b v8.1.0 https://github.com/NVIDIA/optix-dev ~/optix-dev   # or set OPTIX_INCLUDE
+BACKEND=optix ALAYA_STRICT_GPU=1 ./alaya examples/xmas/Xmas.alaya build/Xmas.pfm
+```
+
+The Christmas tree at 560 x 700 with 16 samples took 84.4 s on CUDA and 5.6 s
+here (RTX 3080). The first render of a scene also compiles for some seconds, so
+small scenes and sketches can be slower than CUDA. `auto` never selects it, and
+the Modeler, the resident renderer and the OBJ command do not offer it.
+
+`ALAYA_RT_FRAMES=frames.txt` renders a camera move in one process. Each line is
+`eye.x eye.y eye.z at.x at.y at.z fov aperture focus picture.pfm`; the scene file
+gives the size, the samples and everything else, and needs an `(aperture ..)` for
+the lens to change. Frames go through the OptiX temporal denoiser
+(`ALAYA_RT_RAW=1` leaves it out). Pictures that exist are skipped, so a stopped
+film continues. `picture.pfm.distance` holds the distance to the first hit as
+float32, top row first; it comes with the denoiser.
+
 ### Validation
 
 - `python3 test_phase5.py` runs the generated device functions on the CPU.
-- `python3 test_phase5.py metal` or `python3 test_phase5.py cuda` runs strict
+- `python3 test_phase5.py metal`, `cuda` or `optix` runs strict
   comparisons at 108 × 144 with five samples, without CPU fallback. Hybrid
   needs build/tower.obj. The other tests run without it.
 - `python3 test_ptx.py` is an optional unlinked sm_86 LLVM device-only probe.

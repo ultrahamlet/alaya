@@ -63,6 +63,10 @@ static NSString *metalSource() {
 #ifdef ALAYA_WAVE_BATCH
   src = [@"#define ALAYA_WAVE_BATCH 1\n" stringByAppendingString:src];
 #endif
+  NSString *lights = [NSString stringWithContentsOfFile:@"lights.hpp"
+                                               encoding:NSUTF8StringEncoding error:&err];
+  if (!lights) throw runtime_error("lights.hpp missing");
+  src = [src stringByReplacingOccurrencesOfString:@"#include \"lights.hpp\"" withString:lights];
   // Metal compiles from source text, so the volume code is pasted in place of its includes.
   NSString *volumeCode = [NSString stringWithContentsOfFile:@"scene_volume.hpp"
                                                    encoding:NSUTF8StringEncoding error:&err];

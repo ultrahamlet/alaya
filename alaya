@@ -4,6 +4,8 @@ cd "$(dirname "$0")"
 source env.sh
 if [[ ${1:-} == core ]]; then shift; exec python3 dr_lisp.py "$@"; fi
 if [[ ${1:-} == grade ]]; then shift; exec python3 grade.py "$@"; fi
+if [[ ${1:-} == fur ]]; then shift; exec python3 fur.py "$@"; fi
+if [[ ${1:-} == spheres ]]; then shift; exec python3 spheres.py "$@"; fi
 if [[ ${1:-} == clouds ]]; then shift; exec python3 cloud_render.py "$@"; fi
 if [[ ${1:-} == agent ]]; then shift; exec python3 agent.py "$@"; fi
 if [[ ${1:-} == modeler ]]; then shift; exec python3 modeler_server.py "$@"; fi

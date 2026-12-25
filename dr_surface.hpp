@@ -32,6 +32,10 @@ struct Context {
   int lit, traced;
   float ambientValue, traceValue;
   F mirror;
+#ifdef ALAYA_RT_DEVICE
+  F lightL[D_LIGHTS + 1], lightC[D_LIGHTS + 1];   // filled by shade(), one shadow ray per light
+#endif
+  float lightX, lightY;   // the point on every area light
 };
 
 FN F V(LOCAL const Float *a) { return {a[0], a[1], a[2]}; }
@@ -152,7 +156,7 @@ FN float grad(int h, float x, float y, float z) {
   return ((hh & 1) ? -u : u) + ((hh & 2) ? -v : v);
 }
 #endif
-FN float perlin(float x, float y, float z) {
+FN_ONCE float perlin(float x, float y, float z) {
   const float fx = floorFast(x), fy = floorFast(y), fz = floorFast(z);
   const int X = int(fx) & 255, Y = int(fy) & 255, Z = int(fz) & 255;
   x -= fx; y -= fy; z -= fz;
@@ -195,29 +199,24 @@ FN float vfbm_(LOCAL Context *, LOCAL const Float *p, float n) {
   return sum;
 }
 
-// Lights: the scene's point and directional lights, with Alaya's falloff and 1/pi.
-FN int lightTotal() {
-#ifdef ALAYA_DEVICE
-  return D_LIGHTS;
-#else
-  return int(emitters.size());
-#endif
-}
-FN void lightAt(LOCAL const Context *sgv, int i, LOCAL F &l, LOCAL F &cl) {
-#ifdef ALAYA_DEVICE
-  const DLight light = dLight(i);
-#else
-  const Emitter &light = emitters[i];
-#endif
+// Lights: the scene's lights, with Alaya's falloff and 1/pi.
+FN int lightTotal() { return lightCount(); }
+FN_ONCE void findLight(LOCAL const Context *sgv, int i, LOCAL F &l, LOCAL F &cl) {
   const F p = V(sgv->P), n = V(sgv->Ng), o = p + n * .00045f;
-  const F delta = light.point ? light.v - o : light.v * (-1.f);
-  const float r2 = fmax(dp(delta, delta), 1e-8f);
-  l = norm(delta);
+  const LightRay q = lightRayAt(i, o, sgv->lightX, sgv->lightY);
+  l = q.l;
   cl = {0, 0, 0};
-  if (dp(n, l) <= 0) return;
-  cl = shadowThrough(*sgv->scene, o, l, light.point ? sqrt(r2) : 1e8f) * light.power *
-       ((light.point ? 1.f / r2 : 1.f) * .31830989f);
+  if (dp(n, l) <= 0 || !(q.fall > 0)) return;
+  cl = shadowThrough(*sgv->scene, o, l, q.end) * q.power * (q.fall * .31830989f);
 }
+#ifdef ALAYA_RT_DEVICE
+FN void lightAt(LOCAL const Context *sgv, int i, LOCAL F &l, LOCAL F &cl) {
+  l = sgv->lightL[i];
+  cl = sgv->lightC[i];
+}
+#else
+FN void lightAt(LOCAL const Context *sgv, int i, LOCAL F &l, LOCAL F &cl) { findLight(sgv, i, l, cl); }
+#endif
 FN void ambient_(LOCAL Context *sgv, LOCAL Float *o) { fill(o, sgv->ambientValue); }
 FN void diffuse_(LOCAL Context *sgv, LOCAL Float *o, LOCAL const Float *n) {
   F sum = {0, 0, 0};
@@ -278,11 +277,18 @@ FN F safe(LOCAL const Float *c, float limit) {
 
 // Surface shaders are linear in ambient() and trace(), so their weights are
 // read by switching one term on at a time.
-FN Shade shade(LOCAL const Scene &g, F eye, int slot, F p, F n, F d, F color, float u, float v) {
+FN Shade shade(LOCAL const Scene &g, F eye, int slot, F p, F n, F d, F color, float u, float v, float lightX, float lightY) {
   Context c = {};
+  c.lightX = lightX;
+  c.lightY = lightY;
   c.scene = &g;
 #ifndef __METAL_VERSION__
   for (int i = 0; i < 32; i++) c.surfaceArgs[i] = c.store[i];
+#endif
+#ifdef ALAYA_RT_DEVICE
+  put(c.P, p); put(c.Ng, n);
+  #pragma unroll 1
+  for (int i = 0; usesLights(slot) && i < D_LIGHTS; i++) findLight(&c, i, c.lightL[i], c.lightC[i]);
 #endif
   Shade out = {};
   F emitted = {0, 0, 0};

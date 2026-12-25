@@ -1,5 +1,6 @@
 """Phase 5: compile numeric scene data to the shared Metal/CUDA path tracer."""
 from pathlib import Path
+import hashlib
 import math
 import os
 import re
@@ -7,25 +8,25 @@ import shutil
 import subprocess
 import sys
 
-from graph import Blob, Bulk, Graph, Transform, lens_code, volume_code
+from graph import Blob, Bulk, Curves, Graph, has, has_curves, light_code, Spheres, Transform, lens_code, volume_code
 
 ROOT=Path(__file__).resolve().parent
 
 
-def device_code(scene, generate, vec, num):
+def device_code(scene, generate, vec, num, share=False):
     graph=isinstance(scene,Graph)
     lines=[]
     objects,materials,lights=[],[],[]
     functions=[]
     dispatch=[]
     if graph:
-        lines+=['#define D_GRAPH 1',*lens_code(scene,num)]
+        lines+=['#define D_GRAPH 1',*lens_code(scene,num),*light_code(scene,vec,num)]
         if scene.volumes: lines.append(volume_code(scene,vec,num))
         for k,(c,r,m) in scene.materials.items():
             materials.append([vec(c),num(r),num(m),num(scene.ior.get(k,0))])
         for k,v,c,intensity in scene.lights.values():
             lights.append([vec(v),vec([x*intensity for x in c]),str(int(k=='position'))])
-        entries=list(scene.flatten())
+        entries=scene.split()[0] if share else list(scene.flatten())
     else:
         materials.append([vec(scene.color),'.36f','0.f'])
         entries=[(Transform(scene.offset,scale=scene.scale),None,(scene.shape,scene.radius))]
@@ -47,7 +48,7 @@ def device_code(scene, generate, vec, num):
                 float(amplitude),float(lipschitz),param('freq',.9),param('phase',0.),
                 param('crest',0.),param('angle',0.),param('detail',.55)]
     for w,mat,data in entries:
-        if isinstance(data,Path):
+        if isinstance(data,(Path,Curves,Spheres)):
             continue
         slot=list(scene.materials).index(mat) if graph else 0
         first=0
@@ -74,7 +75,8 @@ def device_code(scene, generate, vec, num):
         disp=displacement_by_slot.get(slot,[0.]*7)
         objects.append([vec(w.offset),*rows,num(w.scale),num(w.scale*radius),str(slot),
                         str(first),str(int(iso>0)),num(iso),*(num(v) for v in disp)])
-    lines.extend([f'#define D_OBJECTS {len(objects)}',f'#define D_LIGHTS {len(lights)}'])
+    lines.extend([f'#define D_BLOBS {int(any(o[8]!="0" for o in objects))}',f'#define D_DISPLACED {int(bool(displacement_by_slot))}',
+                  f'#define D_OBJECTS {len(objects)}',f'#define D_LIGHTS {len(lights)}'])
     for typ,table in [('Object',objects),('Light',lights),('Material',materials)]:
         lines.append(f'FN D{typ} d{typ}(int i){{switch(i){{')
         for i,row in enumerate(table):
@@ -102,22 +104,33 @@ def check_cuda():
 
 def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     requested=backend or os.getenv('BACKEND','cpu')
-    if requested not in ('cpu','metal','cuda','auto','reference'):
+    if requested not in ('cpu','metal','cuda','optix','auto','reference'):
         raise ValueError('unknown backend '+requested)
     chosen=('metal' if sys.platform=='darwin' else 'cuda') if requested=='auto' else requested
     base=['c++','-std=c++17','-O3','-pthread','-I'+str(folder)]
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
+    if has_curves(scene):
+        if chosen=='metal': raise ValueError('curves need the CPU, CUDA or OptiX backend')
+        base.append('-DALAYA_HAIR')
+    if has(scene,Spheres):
+        if chosen=='metal': raise ValueError('spheres need the CPU, CUDA or OptiX backend')
+        base.append('-DALAYA_SPHERES')
+    if getattr(scene,'areas',None) and chosen=='metal': raise ValueError('area lights need the CPU, CUDA or OptiX backend')
+    shared=(folder/'placements.bin').is_file()   # written by compile_graph()
+    if shared: base.append('-DALAYA_INSTANCES')
+    geometry=[f for f in base if f in ('-DALAYA_HAIR','-DALAYA_SPHERES','-DALAYA_INSTANCES')]
+    nvidia=chosen in ('cuda','optix')   # optix: the same renderer with rays on the RT cores
     lisp=[]
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None)
                 or getattr(scene,'volumes',None))
     if getattr(scene,'bumps',None) and chosen!='cpu':
         raise ValueError("DR bump shaders currently require the CPU backend")
-    if getattr(scene,'volumes',None) and chosen not in ('cpu','cuda','metal'):
-        raise ValueError('volumes need the CPU, CUDA or Metal backend')
+    if getattr(scene,'volumes',None) and chosen not in ('cpu','cuda','optix','metal'):
+        raise ValueError('volumes need the CPU, CUDA, OptiX or Metal backend')
     if shaded:
-        if chosen not in ('cpu','cuda','metal','reference'):
-            raise ValueError('DR shaders need the CPU, CUDA, Metal or reference backend')
+        if chosen not in ('cpu','cuda','optix','metal','reference'):
+            raise ValueError('DR shaders need the CPU, CUDA, OptiX, Metal or reference backend')
         import dr_lisp
     def core_build():
         # CPU: shader cores stay separate and are loaded at run time, as in SQM.
@@ -132,22 +145,36 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     def run(cmd):
         subprocess.run(cmd,check=True)
     try:
-        if chosen=='cuda': check_cuda()
+        if nvidia: check_cuda()
+        if chosen=='optix':
+            sdk=Path(os.getenv('OPTIX_INCLUDE',Path.home()/'optix-dev'/'include'))
+            if not (sdk/'optix.h').is_file():
+                raise RuntimeError('no OptiX headers: clone https://github.com/NVIDIA/optix-dev or set OPTIX_INCLUDE')
         if chosen=='metal' and sys.platform!='darwin':raise RuntimeError('Metal requires macOS')
-        if chosen in ('cuda','metal','reference') and shaded:
+        if chosen in ('cuda','optix','metal','reference') and shaded:
             # A GPU cannot load a CPU library, so the shaders are compiled in.
             (folder/'drshaders.inc').write_text(dr_lisp.header(scene, metal=chosen in ('metal','reference')))
             if chosen!='metal': lisp=['-DALAYA_LISP']
         if chosen!='cpu':
-            (folder/'device.inc').write_text(device_code(scene,generate,vec,num))
+            (folder/'device.inc').write_text(device_code(scene,generate,vec,num,shared))
             obj=folder/'host.o'
-            tree=['-DALAYA_CUDA_TREE'] if chosen=='cuda' else []
+            tree=['-DALAYA_CUDA_TREE'] if nvidia else []
+            if chosen=='optix': tree.append('-DALAYA_RT')
             run(base+lisp+tree+['-DALAYA_SDF','-DGPU','-c','render.cpp','-o',obj])
             if chosen=='metal':
                 run(base+['-DALAYA_ACCEL','-fobjc-arc','metal.mm',obj,'-framework','Metal',
                           '-framework','Foundation','-o',exe])
-            elif chosen=='cuda':
-                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,'-arch=native',
+            elif nvidia:
+                if chosen=='optix':
+                    parts=[ROOT/'rt.cu',*sorted(ROOT.glob('*.h')),*sorted(ROOT.glob('*.hpp')),*sorted((ROOT/'dr_abi').glob('*.h')),
+                           sdk/'optix.h',*sorted(folder.glob('*.inc'))]
+                    key=hashlib.sha256(repr([base[3:],lisp,[p.read_bytes() for p in parts]]).replace(str(folder),'').encode()).hexdigest()[:16]
+                    code=ROOT/'build'/f'rt-{key}.optixir'   # OptiX keeps the compiled form of the same file in its own cache
+                    if not code.is_file():
+                        run(['nvcc','-std=c++17','-O3','-optix-ir','-DALAYA_ACCEL','-DALAYA_RT_DEVICE',*lisp,
+                             *geometry,'-I'+str(folder),'-I'+str(sdk),'rt.cu','-o',code])
+                    tree+=[f'-DALAYA_RT_CODE="{code}"','-I'+str(sdk),'-ldl']
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,*geometry,'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
                 run(base+lisp+['device_reference.cpp',obj,'-o',exe])
