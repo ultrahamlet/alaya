@@ -677,7 +677,7 @@ FN F volumeBackground(Scene g, Camera c, F d, LOCAL const Hit &hit, float distan
 // and stay as white dots; this trades them for a slightly darker mean. NaN samples become black.
 FN F clampSample(F s) {
 #ifdef ALAYA_CLAMP
-  const float top = float(ALAYA_CLAMP), m = fmaxf(s.x, fmaxf(s.y, s.z));
+  const float top = float(ALAYA_CLAMP), m = fmax(s.x, fmax(s.y, s.z));
   if (!(m <= top)) s = m > 0 ? s * (top / m) : F{0, 0, 0};
 #endif
   return s;
