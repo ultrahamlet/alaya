@@ -59,14 +59,6 @@ FN Hit walkHair(Scene g, int root, F o, F d, Hit hit, bool shadow) {
   return hit;
 }
 FN Hit intersectHair(Scene g, F o, F d, Hit hit, bool shadow) { return walkHair(g, 0, o, d, hit, shadow); }
-
-#ifndef ALAYA_INSTANCES
-FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
-  Hit hit = intersectSolids(g, o, d, maxT, shadow);
-  if (shadow && hit.index >= 0) return hit;
-  return intersectHair(g, o, d, hit, shadow);
-}
-#endif
 #endif
 
 // ---- BSDF. x is the fibre axis, z the viewing direction without its part along the axis.

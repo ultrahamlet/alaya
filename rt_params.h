@@ -1,6 +1,7 @@
 // Launch parameters shared by rt.cu and rt_host.hpp.
 constexpr float rtNear = .00008f;   // as the triangle test in path.h
-constexpr unsigned rtHair = 1;      // instance id of the fibres; 0 = triangles. Copy k has 2k+2 and 2k+3
+// An instance id is 4 * (0 for world geometry, k + 1 for copy k) + the kind of geometry.
+enum : unsigned { rtTriangles, rtHair, rtSpheres, rtKinds };
 struct RtParams {
   Scene scene;
   Camera camera;

@@ -44,6 +44,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_HAIR
             ,const vector<HairSegment>& hair,const vector<Bounds>& hairNodes
 #endif
+#ifdef ALAYA_SPHERES
+            ,const vector<Sphere>& spheres,const vector<Bounds>& sphereNodes
+#endif
 #ifdef ALAYA_INSTANCES
             ,const vector<Part>& parts,const vector<Instance>& copies,const vector<Bounds>& copyNodes
 #endif
@@ -63,6 +66,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #endif
 #ifdef ALAYA_HAIR
   buffers+=hair.size()*sizeof(HairSegment)+hairNodes.size()*sizeof(Bounds);
+#endif
+#ifdef ALAYA_SPHERES
+  buffers+=spheres.size()*sizeof(Sphere)+sphereNodes.size()*sizeof(Bounds);
 #endif
 #ifdef ALAYA_INSTANCES
   buffers+=copies.size()*sizeof(Instance)+copyNodes.size()*sizeof(Bounds);
@@ -97,6 +103,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   scene.hair=upload(hair);
   scene.hairNodes=upload(hairNodes);
 #endif
+#ifdef ALAYA_SPHERES
+  scene.spheres=upload(spheres);
+  scene.sphereNodes=upload(sphereNodes);
+#endif
 #ifdef ALAYA_INSTANCES
   scene.inst=upload(copies);
   scene.instNodes=upload(copyNodes);
@@ -110,6 +120,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   rt::Tracer tracer(t
 #ifdef ALAYA_HAIR
                     , hair
+#endif
+#ifdef ALAYA_SPHERES
+                    , spheres
 #endif
 #ifdef ALAYA_INSTANCES
                     , parts, copies
@@ -170,6 +183,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_HAIR
   cudaFree(const_cast<HairSegment*>(scene.hair));
   cudaFree(const_cast<Bounds*>(scene.hairNodes));
+#endif
+#ifdef ALAYA_SPHERES
+  cudaFree(const_cast<Sphere*>(scene.spheres));
+  cudaFree(const_cast<Bounds*>(scene.sphereNodes));
 #endif
 #ifdef ALAYA_INSTANCES
   cudaFree(const_cast<Instance*>(scene.inst));

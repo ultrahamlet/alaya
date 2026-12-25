@@ -37,15 +37,15 @@ inline void place(Copies &c, const char *path, const vector<treehost::Box> &box)
   ifstream f(path, ios::binary | ios::ate);
   if (!f || f.tellg() <= 0 || f.tellg() % 60) throw runtime_error("placements");
   vector<Record> record(size_t(f.tellg()) / 60);
-  if (record.size() > 130000000u) throw runtime_error("too many instances");
+  if (record.size() > 60000000u) throw runtime_error("too many instances");
   f.seekg(0);
   if (!f.read(reinterpret_cast<char *>(record.data()), record.size() * 60)) throw runtime_error("placements");
   vector<Instance> list;
   vector<treehost::Item> item;
   for (const Record &r : record) {
     const Part &p = c.part.at(r.part);
-    if (!p.tris && !p.hairs) continue;
-    list.push_back({r.x, r.y, r.z, r.offset, r.scale, p.tris ? p.triRoot : -1, p.hairs ? p.hairRoot : -1, p.tri, p.hair, r.material, r.part});
+    if (!p.tris && !p.hairs && !p.balls) continue;
+    list.push_back({r.x, r.y, r.z, r.offset, r.scale, p.tris ? p.triRoot : -1, p.hairs ? p.hairRoot : -1, p.balls ? p.ballRoot : -1, p.tri, p.hair, p.ball, r.material, r.part});
     treehost::Item q;
     q.box = boxOf(list.back(), box[r.part]);
     q.mid = (q.box.lo + q.box.hi) * .5f;

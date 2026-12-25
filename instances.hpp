@@ -3,7 +3,7 @@
 // placements. The ray is moved into the space of the part, so nothing is stored per copy but its
 // placement. CPU and CUDA; rt.cu does the same with OptiX instances.
 //
-// path.h includes this file after hair.hpp.
+// path.h includes this file after hair.hpp and spheres.hpp.
 #ifndef ALAYA_RT_DEVICE
 #ifdef ALAYA_FAST_ISECT
 Hit fastTriangles(const void *bvh, F o, F d, float maxT, bool shadow);
@@ -44,7 +44,7 @@ FN Hit walkTriangles(Scene g, int root, F o, F d, Hit hit, bool shadow, int inst
 }
 
 // One copy. The scale stays in the direction for triangles, so distances are those of the world.
-// Fibres need a direction of length 1.
+// Fibres and spheres need a direction of length 1.
 FN Hit intersectCopy(Scene g, int copy, F o, F d, Hit hit, bool shadow) {
   const Instance q = g.inst[copy];
   const float k = 1.f / q.scale;
@@ -75,6 +75,19 @@ FN Hit intersectCopy(Scene g, int copy, F o, F d, Hit hit, bool shadow) {
     }
   }
 #endif
+#ifdef ALAYA_SPHERES
+  if (q.ball >= 0 && !(shadow && hit.index >= 0)) {
+    Hit h = hit;
+    h.index = -1;
+    h.dist = hit.dist * k;
+    h = walkSpheres(g, q.ball, from, to, .00008f * k, h, shadow);
+    if (h.index == sphereIndex) {
+      hit = h;
+      hit.dist = h.dist * q.scale;
+      hit.instance = copy + 1;
+    }
+  }
+#endif
   return hit;
 }
 
@@ -99,15 +112,5 @@ FN Hit intersectInstances(Scene g, F o, F d, Hit hit, bool shadow) {
     }
   }
   return hit;
-}
-
-FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
-  Hit hit = intersectSolids(g, o, d, maxT, shadow);
-  if (shadow && hit.index >= 0) return hit;
-#ifdef ALAYA_HAIR
-  hit = intersectHair(g, o, d, hit, shadow);
-  if (shadow && hit.index >= 0) return hit;
-#endif
-  return intersectInstances(g, o, d, hit, shadow);
 }
 #endif

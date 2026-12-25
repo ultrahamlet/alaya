@@ -94,7 +94,7 @@ v0.2 は Z 上向き。カメラと render は各1個、light と描画対象は
 | camera | from は視点、at は注視点、up は上方向、fov は垂直画角（度）。up と視線は平行にしない。任意でレンズの指定（後述） |
 | grade | 任意、1個まで。描いたあとの現像（後述） |
 | render | v0.1 と同じ height、spp、depth。縦横比は幅 3 対 高さ 4 |
-| light | direction は光が進む向き。position を指定すると距離の二乗に反比例する点光源。どちらか一方と color、intensity を指定。既存の天空光も有効 |
+| light | direction は光が進む向き。position を指定すると距離の二乗に反比例する点光源。どちらか一方と color、intensity を指定。position には大きさも付けられる（「[面光源](#面光源)」）。既存の天空光も有効 |
 | material | color は線形 RGB、roughness は 0.02〜1、metallic は 0〜1 |
 | object | sdf または mesh を1個指定。SDF は material が必須。境界球 radius は既定 9。OBJ は material を省くと従来の m 番号を使う |
 | group | children に子の名前を列挙。親を複数持つ配置とループは禁止 |
@@ -394,7 +394,7 @@ python3 test_hair.py cuda                                        # 検査
 
 ## インスタンス
 
-同じ形を何度も置くときは instance を使う。OBJ と毛（curves）は 1 つだけメモリに置き、コピーごとには
+同じ形を何度も置くときは instance を使う。OBJ、毛（curves）、球（spheres）は 1 つだけメモリに置き、コピーごとには
 位置、向き、大きさだけを持つ。group も指定できるので、幹、葉、雪からなる木を 1 行で植えられる。
 
 ```lisp
@@ -404,7 +404,7 @@ python3 test_hair.py cuda                                        # 検査
 ```
 
 - コピーごとに変えられるのは配置と、source が object のときの material。毛の本数や濃さのばらつきは全部同じになる。
-- 共有するのは OBJ と毛だけ。group の中の SDF と Blob は、これまでどおりコピーの数だけ 1 つずつ調べるので、
+- 共有するのは OBJ、毛、球（spheres）だけ。group の中の SDF と Blob は、これまでどおりコピーの数だけ 1 つずつ調べるので、
   何百個も置く物には使わない。
 - instance に指定された group の中にある instance は、その group の中では展開する。
 - Metal と `./alaya clouds` は、絵は同じだが共有せずに展開する。Modeler の表示は group の instance に未対応。
@@ -417,4 +417,72 @@ RTX 3080 での GPU メモリの使用は全体で 2 GB（複製すると 1 本�
 python3 examples/teddy/make.py && python3 examples/xmas/make.py && python3 examples/xmas/forest.py
 BACKEND=optix ./alaya examples/xmas/Forest.alaya build/Forest.png
 python3 test_instances.py cuda optix                             # 検査
+```
+
+## 球 — spheres（CPU / CUDA / OptiX）
+
+雪、水しぶき、朝露、ビーズなど、小さな球を大量に描く。球 1 個は中心と半径だけなので、三角形の球よりずっと軽く、
+どれだけ近づいても丸い。v0.3 で使う。
+
+```lisp
+(material "water" (color .98 .99 1) (roughness .02) (metallic 0) (ior 1.333))
+(object "dew" (material "water") (spheres (file "dew.f32")))
+(object "snow" (material "white") (spheres (file "snow.f32") (format xyz) (radius .01)))
+```
+
+| spheres の指定 | 意味 |
+|---|---|
+| file | リトルエンディアンの float32 を並べたファイル。見出しは無い |
+| format | `xyzr`（既定）は x y z 半径 の 4 個で 1 球。`xyz` は 3 個で 1 球 |
+| radius | xyzr では半径に掛ける倍率（既定 1）。xyz では半径そのもので、省略できない |
+
+- 材質は物体ごとに 1 つ。ior（ガラス、水）、metallic、DR の shader が使える。displacement は使えない。
+- offset、rotate、scale、group、instance が使える。instance は球を共有する。
+- 水滴やガラス玉どうしは重ねない。重なった所に内側の境目が見える。球が接する程度なら問題ない。
+- ガラスの球を続けて 64 個より多く通る光は暗くなる。
+- 半径は .001 以上を目安にする。小さい場面は全体を大きく作る。
+- Metal、`./alaya clouds`、Modeler は未対応。
+
+OBJ の表面に水滴や粒を散らすには次を使う。`--up` は法線の z がこの値以上の所だけに置く指定。
+
+```sh
+./alaya spheres LEAF.obj dew.f32 --count 4000 --radius .004 .03 --sink .3 --up .2
+```
+
+Python からは `np.concatenate([xyz, r[:, None]], 1).astype('<f4').tofile('snow.f32')` で書ける。
+
+## 面光源
+
+position の光に大きさを付けると、影の縁が柔らかくなり、金属やガラスに光源の形が映る。
+
+```lisp
+(light "window" (position -4 -3 7) (color 1 .95 .9) (intensity 200) (rect 4 3) (at 0 0 .6))
+(light "lamp"   (position 2 0 5) (color 1 .7 .4) (intensity 60) (disk .4) (at 2 0 0))
+(light "bulb"   (position 0 1 3) (color 1 .6 .3) (intensity 20) (sphere .15) (visible 0))
+```
+
+| light の指定 | 意味 |
+|---|---|
+| rect 幅 高さ | 四角。at の側だけが光る |
+| disk 半径 | 円。at の側だけが光る |
+| sphere 半径 | 球。全方向に光る。at は使わない |
+| at x y z | 光る面を向ける点。rect と disk では必須 |
+| up x y z | rect の上の向き（既定は 0 0 1、真下や真上を向くときは 0 1 0） |
+| visible | 0 にするとカメラから直接は見えない。金属、ガラス、水滴には映る |
+
+- intensity は同じ位置の点光源と同じ意味。遠くから正面で見た明るさは、大きさを変えても変わらない。
+  大きくするほど、面そのものの輝きは暗くなる。
+- 光る面は不透明な板として扱い、後ろの空の光をさえぎる。裏側からは見えず、何もさえぎらない。
+- 影の柔らかい部分にはノイズが出る。spp を増やすと減る。
+- 毛、volume、DR shader も照らす。DR shader で鏡のように映る材質では、specular のハイライトと光源の映り込みの両方が出る。
+- Metal と `./alaya clouds` は未対応。
+
+`examples/spheres/make.py` は朝露の付いたクモの巣、水しぶき、雪の森を作る。`examples/lights` には、
+同じ場面を点光源で照らしたものと面光源で照らしたものがある。
+
+```sh
+python3 examples/spheres/make.py dew splash        # numpy が必要。snow は先に examples/xmas/forest.py が必要
+BACKEND=optix ./alaya examples/spheres/Dew.alaya build/Dew.png
+BACKEND=optix ./alaya examples/lights/Softbox.alaya build/Softbox.png
+python3 test_spheres.py cuda optix; python3 test_lights.py cuda optix        # 検査
 ```

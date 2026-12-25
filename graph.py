@@ -98,8 +98,70 @@ class Curves:
         return c
 
 
-def has_curves(scene):
-    return isinstance(scene,Graph) and any(k=='object' and isinstance(p[4],Curves) for k,p in scene.nodes.values())
+@dataclass(frozen=True)
+class Spheres:
+    """Many spheres from a file of float32 records: snow, spray, dew, beads."""
+    file: Path
+    fmt: str='xyzr'
+    radius: float=1.   # multiplies the radii of the file; with xyz it is the radius
+
+    @classmethod
+    def parse(cls,items,folder):
+        p=prop(items,'file','format radius')
+        name,fmt=one(p['file']),one(p.get('format',['xyzr']))
+        if not isinstance(name,str) or not name or fmt not in ('xyzr','xyz'): raise ValueError('invalid spheres file or format')
+        if fmt=='xyz' and 'radius' not in p: raise ValueError('spheres of the format xyz need a radius')
+        s=cls((folder/name).resolve(),fmt,scalar(p.get('radius',[1])))
+        if not 0<s.radius<=1e6: raise ValueError('spheres radius must be in (0, 1e6]')
+        return s
+
+
+def has(scene,kind):
+    return isinstance(scene,Graph) and any(k=='object' and isinstance(p[4],kind) for k,p in scene.nodes.values())
+def has_curves(scene): return has(scene,Curves)
+
+
+@dataclass(frozen=True)
+class Area:
+    """Size of a light: rect (width, height), disk (radius) or sphere (radius)."""
+    shape: str
+    size: tuple
+    at: tuple=None      # point that a rect or disk faces
+    up: tuple=None
+    visible: bool=True  # to the camera; reflections always show it
+
+    @classmethod
+    def parse(cls,p,position):
+        shape,=set(p)&{'rect','disk','sphere'}
+        size=tuple(map(float,p[shape]))
+        if len(size)!=(2 if shape=='rect' else 1) or not all(1e-6<=x<=1e6 for x in size): raise ValueError('invalid light size')
+        seen=scalar(p.get('visible',[1]))
+        if seen not in (0,1): raise ValueError('visible is 0 or 1')
+        if shape=='sphere':
+            if 'at' in p or 'up' in p: raise ValueError('a sphere light takes no at or up')
+            return cls(shape,size,visible=bool(seen))
+        if 'at' not in p: raise ValueError('a rect or disk light needs (at x y z), the point it faces')
+        a=cls(shape,size,xyz(p['at']),xyz(p['up']) if 'up' in p else None,bool(seen))
+        a.axes(position)
+        return a
+
+    def axes(self,position):
+        """Unit vectors: the side that shines, right and up."""
+        n=tuple(b-a for a,b in zip(position,self.at))
+        d=math.sqrt(dot(n,n))
+        if d<1e-9: raise ValueError('the light is at the point it faces')
+        n=tuple(x/d for x in n)
+        up=self.up or ((0.,1.,0.) if abs(n[2])>.999 else (0.,0.,1.))
+        u=(n[1]*up[2]-n[2]*up[1],n[2]*up[0]-n[0]*up[2],n[0]*up[1]-n[1]*up[0])
+        d=math.sqrt(dot(u,u))
+        if d<1e-9: raise ValueError('up of the light is parallel to its direction')
+        u=tuple(x/d for x in u)
+        return n,u,(u[1]*n[2]-u[2]*n[1],u[2]*n[0]-u[0]*n[2],u[0]*n[1]-u[1]*n[0])
+
+    def text(self):
+        v=lambda t:' '.join(map(str,t))
+        return (f' ({self.shape} {v(self.size)})'+(f' (at {v(self.at)})' if self.at else '')+(f' (up {v(self.up)})' if self.up else '')
+                +('' if self.visible else ' (visible 0)'))
 
 
 @dataclass(frozen=True)
@@ -185,6 +247,9 @@ class Lens:
         return out
 
 
+SHARED=(Path,Curves,Spheres)   # what copies share
+
+
 @dataclass
 class Graph:
     camera: tuple
@@ -202,6 +267,7 @@ class Graph:
     lens: Lens=Lens()
     grade: Grade=None  # None: no (grade ...) entry
     clamp: float=None  # ceiling on one sample's brightest channel; None = no ceiling
+    areas: dict=field(default_factory=dict)  # light -> Area; the others are points or directions
 
     def _target(self,name,active):
         """Object or group that a node draws, its placement and an explicit material."""
@@ -256,8 +322,8 @@ class Graph:
                 if t not in known:
                     if size(t,set())>1000000: raise ValueError('too many shapes in '+t)
                     inner=list(self._draw(t,Transform(),None,set()))
-                    solid=[x for x in inner if isinstance(x[2],(Path,Curves))]
-                    known[t]=(len(parts) if solid else -1),[x for x in inner if not isinstance(x[2],(Path,Curves))]
+                    solid=[x for x in inner if isinstance(x[2],SHARED)]
+                    known[t]=(len(parts) if solid else -1),[x for x in inner if not isinstance(x[2],SHARED)]
                     if solid: parts.append(solid)
                 part,rest=known[t]
                 if len(shapes)+len(rest)>1000000: raise ValueError('too many shapes')
@@ -289,7 +355,7 @@ class Graph:
 
 
 def read_graph(root,path):
-    mats,lights,nodes,ior,shaders,bumps,displacements,volumes={},{},{},{},{},{},{},{}
+    mats,lights,nodes,ior,shaders,bumps,displacements,volumes,areas={},{},{},{},{},{},{},{},{}
     aspect=None
     clamp=None
     cam=cfg=grade=None
@@ -392,23 +458,31 @@ def read_graph(root,path):
                 ior[name]=scalar(p['ior'])
                 if not 0.2<=ior[name]<=4: raise ValueError('ior must be in [0.2, 4]')
         elif kind=='light':
-            p=prop(items,'color intensity','position direction')
+            p=prop(items,'color intensity','position direction rect disk sphere at up visible')
             key,=set(p)&{'position','direction'}
             v,c,i=xyz(p[key]),xyz(p['color']),scalar(p['intensity'])
             if min(c)<0 or i<0 or (key=='direction' and not dot(v,v)):
                 raise ValueError('invalid light')
             lights[name]=key,v,c,i
+            if set(p)&{'rect','disk','sphere','at','up','visible'}:
+                if key!='position' or len(set(p)&{'rect','disk','sphere'})!=1:
+                    raise ValueError('an area light needs a position and one of rect, disk and sphere')
+                areas[name]=Area.parse(p,v)
         elif kind=='volume':
             if len(volumes)==8: raise ValueError('at most 8 volumes')
             volumes[name]=Volume.parse(items,path.parent)
         elif kind in ('object','instance','group'):
             required={'instance':'source','group':'children','object':''}[kind]
-            opt={'instance':'material','group':'','object':'material sdf mesh radius blob blob-bulk curves'}[kind]
+            opt={'instance':'material','group':'','object':'material sdf mesh radius blob blob-bulk curves spheres'}[kind]
             p=prop(items,required,'offset rotate scale '+opt)
             s=scalar(p.get('scale',[1]))
             if s<=0: raise ValueError('invalid scale')
             if kind=='object':
-                if 'curves' in p:
+                if 'spheres' in p:
+                    if root[1][1]!='0.3' or {'mesh','sdf','blob','blob-bulk','curves','radius'} & p.keys():
+                        raise ValueError('spheres requires v0.3 and exclusive geometry')
+                    data=Spheres.parse(p['spheres'],path.parent)
+                elif 'curves' in p:
                     if root[1][1]!='0.3' or {'mesh','sdf','blob','blob-bulk','radius'} & p.keys():
                         raise ValueError('curves requires v0.3 and exclusive geometry')
                     data=Curves.parse(p['curves'],path.parent)
@@ -434,7 +508,7 @@ def read_graph(root,path):
             nodes[name]=kind,(xyz(p.get('offset',ZERO)),xyz(p.get('rotate',ZERO)),s,
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
-    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade,clamp)
+    graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade,clamp,areas)
     if not cam or not cfg or not lights or not nodes:
         raise ValueError('expected camera, render, lights and objects')
     items,parts,copies=graph.split()   # also checks the nodes
@@ -443,6 +517,7 @@ def read_graph(root,path):
     for _,mat,data in items:
         if isinstance(data,Curves) and any(mat in d for d in (ior,shaders,bumps,displacements)):
             raise ValueError('curves need a material without ior, shader, bump or displacement')
+        if isinstance(data,Spheres) and mat in displacements: raise ValueError('spheres need a material without displacement')
     return graph
 
 
@@ -478,7 +553,7 @@ def write_graph(g,path):
                           f'(amplitude {amplitude}) (lipschitz {lipschitz}){values})')
         lines.append(f'  (material {quote(name)} (color {v(c)}) (roughness {b}) (metallic {m}){glass}{bump}{displacement})')
     for name,(k,a,c,i) in g.lights.items():
-        lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}))')
+        lines.append(f'  (light {quote(name)} ({k} {v(a)}) (color {v(c)}) (intensity {i}){g.areas[name].text() if name in g.areas else ""})')
     for name,f in g.volumes.items():
         source=quote(os.path.relpath(f.source,path.parent) if isinstance(f.source,Path) else f.source)
         values=''.join(f' ({k} {v(x)})' for k,x in f.params)
@@ -495,6 +570,8 @@ def write_graph(g,path):
         elif isinstance(data,Curves):
             file=quote(os.path.relpath(data.file,path.parent))
             line+=f' (curves (file {file}) (width {data.width}) (variation {data.variation}))'
+        elif isinstance(data,Spheres):
+            line+=f' (spheres (file {quote(os.path.relpath(data.file,path.parent))}) (format {data.fmt}) (radius {data.radius}))'
         elif isinstance(data,Blob):
             line+=f' (blob (iso {data.iso})'
             for pos,axes,power,weight in data.balls:
@@ -532,11 +609,28 @@ def volume_code(g,vec,num):
     return '\n'.join(lines+['default:return VolumeBox{};}}'])+'\n'
 
 
+def light_code(g,vec,num):
+    """Sizes of the lights, shared by the CPU and the GPU. Without them the renderer is unchanged."""
+    if not g.areas: return []
+    lines=['#define ALAYA_AREA_LIGHTS 1','FN AreaLight areaLight(int i){switch(i){']
+    for i,(name,(_,pos,_,_)) in enumerate(g.lights.items()):
+        if name not in g.areas: continue
+        a=g.areas[name]
+        if a.shape=='sphere': shape,n,u,v,area=3,ZERO,(a.size[0],0,0),ZERO,math.pi*a.size[0]**2
+        else:
+            n,x,y=a.axes(pos)
+            w,h=[s/2 for s in a.size] if a.shape=='rect' else a.size*2
+            shape,area=(1,4*w*h) if a.shape=='rect' else (2,math.pi*w*h)
+            u,v=[c*w for c in x],[c*h for c in y]
+        lines.append(f'case {i}:return AreaLight{{{shape},{vec(n)},{vec(u)},{vec(v)},{num(area)},{int(a.visible)}}};')
+    return [*lines,'default:return AreaLight{};}}']
+
+
 def compile_graph(g,generate,vec,num,folder=None):
     """Generate only validated numeric literals. Pass paths as separate argv entries.
 
     With a folder, instances share their meshes and curves, and the placements are written there."""
-    lines=['#define ALAYA_GRAPH 1',*lens_code(g,num)]
+    lines=['#define ALAYA_GRAPH 1',*lens_code(g,num),*light_code(g,vec,num)]
     if g.volumes: lines.append(volume_code(g,vec,num))
     if g.aspect: lines.append('#define ALAYA_ASPECT '+num(g.aspect))
     meshes,fields,assets=[],[],{}
@@ -554,6 +648,7 @@ def compile_graph(g,generate,vec,num,folder=None):
     bulk=[]
     loaders=[]
     hair=[]
+    round_=[]
     slots={name:i for i,name in enumerate(g.materials)}
     def placement(w,mat): return '{'+','.join([vec(w.offset),*(vec(row) for row in w.rot),num(w.scale),str(slots.get(mat,-1))])+'}'
     shapes,parts,copies=g.split() if folder else (g.flatten(),[],[])
@@ -567,6 +662,9 @@ def compile_graph(g,generate,vec,num,folder=None):
         elif isinstance(data,Curves):
             if not data.file.is_file(): raise FileNotFoundError(data.file)
             hair.append((tr,data))
+        elif isinstance(data,Spheres):
+            if not data.file.is_file(): raise FileNotFoundError(data.file)
+            round_.append((tr,data))
         elif isinstance(data,Blob):
             balls=['{'+','.join((vec(pos),vec(axes),vec(power),num(weight)))+'}'
                    for pos,axes,power,weight in data.balls]
@@ -599,11 +697,18 @@ def compile_graph(g,generate,vec,num,folder=None):
         table('Placement','hairPlacements',[tr for tr,_ in hair])
         table('F','hairShape',[vec((c.width,c.variation,0)) for _,c in hair])
         paths.extend(c.file for _,c in hair)
+    def sphere_shape(c): return '{'+str(len(c.fmt))+','+num(c.radius)+'}'
+    if round_ or any(isinstance(x[2],Spheres) for part in parts for x in part):
+        lines.append('struct SphereFile { int width; float radius; };')
+        table('Placement','spherePlacements',[tr for tr,_ in round_])
+        table('SphereFile','sphereShape',[sphere_shape(c) for _,c in round_])
+        paths.extend(c.file for _,c in round_)
     if copies:
         lines.append(f'constexpr int partCount={len(parts)};')
         solid=[(k,*x) for k,part in enumerate(parts) for x in part if isinstance(x[2],Path)]
         curved=[(k,*x) for k,part in enumerate(parts) for x in part if isinstance(x[2],Curves)]
-        for x in solid+curved:
+        balls=[(k,*x) for k,part in enumerate(parts) for x in part if isinstance(x[2],Spheres)]
+        for x in solid+curved+balls:
             file=getattr(x[3],'file',x[3])
             if not file.is_file(): raise FileNotFoundError(file)
         table('Placement','partMeshes',[placement(w,m) for _,w,m,_ in solid])
@@ -616,6 +721,11 @@ def compile_graph(g,generate,vec,num,folder=None):
             paths.extend(c.file for *_,c in curved)
         elif hair:
             for typ,name in (('Placement','partHair'),('F','partHairShape'),('int','partHairOwner')): table(typ,name,[])
+        if balls or round_:
+            table('Placement','partSpheres',[placement(w,m) for _,w,m,_ in balls])
+            table('SphereFile','partSphereShape',[sphere_shape(c) for *_,c in balls])
+            table('int','partSphereOwner',[str(k) for k,*_ in balls])
+            paths.extend(c.file for *_,c in balls)
         file=Path(folder)/'placements.bin'
         file.write_bytes(b''.join(struct.pack('<13f2i',*w.rot[0],*w.rot[1],*w.rot[2],*w.offset,w.scale,slots.get(m,-1),k) for w,m,k in copies))
         paths.append(file)

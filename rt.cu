@@ -1,6 +1,6 @@
 // OptiX device programs: the path tracer of path.h with rays traced on the RT cores.
 // BACKEND=optix builds this file to OptiX IR; rt_host.hpp loads it. Triangles use the built-in
-// intersection, fibres the ribbon test of hair.hpp, and implicit surfaces stay in dTrace().
+// intersection, fibres and spheres the tests of hair.hpp and spheres.hpp, and implicit surfaces stay in dTrace().
 #include <cmath>
 #include <optix.h>
 using namespace std;
@@ -23,16 +23,22 @@ FN_ONCE Hit optixHit(F o, F d, float maxT, bool shadow) {
     hit.v = __uint_as_float(optixHitObjectGetAttribute_1());
     const unsigned id = optixHitObjectGetInstanceId();
 #ifdef ALAYA_INSTANCES
-    if (id > rtHair) {
-      const Instance q = params.scene.inst[id / 2 - 1];
-      hit.instance = id / 2;
-      hit.index += id % 2 == rtHair ? q.firstHair : q.firstTri;
+    if (id > 3) {
+      const Instance q = params.scene.inst[id / 4 - 1];
+      hit.instance = id / 4;
+      hit.index += id % 4 == rtHair ? q.firstHair : id % 4 == rtSpheres ? q.firstBall : q.firstTri;
     }
 #endif
 #ifdef ALAYA_HAIR
-    if (id % 2 == rtHair) {
+    if (id % 4 == rtHair) {
       hit.segment = hit.index;
       hit.index = hairIndex;
+    }
+#endif
+#ifdef ALAYA_SPHERES
+    if (id % 4 == rtSpheres) {
+      hit.segment = hit.index;
+      hit.index = sphereIndex;
     }
 #endif
   }
@@ -83,6 +89,9 @@ extern "C" __global__ void __raygen__guide() {
       break;
     }
     F n = {0, 0, 1}, a = {.6f, .6f, .6f};
+#ifdef ALAYA_AREA_LIGHTS
+    if (hitLight(o, d, hit.dist, true).index >= 0) { a = {1, 1, 1}; n = d * -1.f; } else
+#endif
     if (hit.index < 0) ;
 #ifdef ALAYA_HAIR
     else if (hit.index == hairIndex) {
@@ -94,6 +103,10 @@ extern "C" __global__ void __raygen__guide() {
 #endif
     else {
       int slot;
+#ifdef ALAYA_SPHERES
+      if (hit.index == sphereIndex) { const Sphere q = sphereAt(g, hit); n = norm(p - q.c); slot = q.material; }
+      else
+#endif
       if (hit.index == 2147483647) { n = dNormal(g, int(hit.u), p); slot = dObject(int(hit.u)).slot; }
       else {
         const Primitive t = primitiveAt(g, hit);
@@ -119,7 +132,7 @@ extern "C" __global__ void __intersection__hair() {
   const F to = {q.x, q.y, q.z};
   const float size = sqrt(dp(to, to));
   const unsigned id = optixGetInstanceId();
-  const int first = id > rtHair ? params.scene.inst[id / 2 - 1].firstHair : 0;
+  const int first = id > 3 ? params.scene.inst[id / 4 - 1].firstHair : 0;
   if (hitSegment(params.scene.hair[first + optixGetPrimitiveIndex()], F{p.x, p.y, p.z}, to * (1.f / size), optixGetRayTmax() * size, t, u, v))
     optixReportIntersection(t / size, 0, __float_as_uint(u), __float_as_uint(v));
 #else
@@ -128,5 +141,25 @@ extern "C" __global__ void __intersection__hair() {
   if (hitSegment(params.scene.hair[optixGetPrimitiveIndex()], F{o.x, o.y, o.z}, F{d.x, d.y, d.z}, optixGetRayTmax(), t, u, v))
     optixReportIntersection(t, 0, __float_as_uint(u), __float_as_uint(v));
 #endif
+}
+#endif
+
+#ifdef ALAYA_SPHERES
+extern "C" __global__ void __intersection__sphere() {
+  float t;
+#ifdef ALAYA_INSTANCES
+  const float3 p = optixGetObjectRayOrigin(), q = optixGetObjectRayDirection();
+  const F to = {q.x, q.y, q.z};
+  const float size = sqrt(dp(to, to));
+  const unsigned id = optixGetInstanceId();
+  const int first = id > 3 ? params.scene.inst[id / 4 - 1].firstBall : 0;
+#else
+  const float3 p = optixGetWorldRayOrigin(), q = optixGetWorldRayDirection();
+  const F to = {q.x, q.y, q.z};
+  const float size = 1;
+  const int first = 0;
+#endif
+  if (hitSphere(params.scene.spheres[first + optixGetPrimitiveIndex()], F{p.x, p.y, p.z}, to * (1.f / size), optixGetRayTmin() * size, optixGetRayTmax() * size, t))
+    optixReportIntersection(t / size, 0, 0u, 0u);
 }
 #endif

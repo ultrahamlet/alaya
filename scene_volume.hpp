@@ -146,22 +146,16 @@ FN void scatterVolumes(Scene g, F o, F d, float end, int steps, LOCAL F &energy,
       source = source + (emission + albedo * box.ambient) * here;
     }
     if (density <= 0) continue;
-#ifdef D_GRAPH
-    for (int li = 0; li < D_LIGHTS; li++) {
-      const DLight light = dLight(li);
-#else
-    for (const Emitter &light : emitters) {
-#endif
-      const F delta = light.point ? light.v - p : light.v * (-1.f);
-      const float r2 = dp(delta, delta);
-      const F l = norm(delta);
-      const F through = shadowThrough(g, p, l, light.point ? sqrt(r2) : 1e8f);
+    for (int li = 0; li < lightCount(); li++) {
+      const LightRay q = lightRay(li, p, s);
+      if (!(q.fall > 0)) continue;
+      const F through = shadowThrough(g, p, q.l, q.end);
       if (through.x <= 0 && through.y <= 0 && through.z <= 0) continue;
       F scattered = {0, 0, 0};
       for (int i = 0; i < ALAYA_VOLUMES; i++)
-        scattered = scattered + colour[i] * volumePhase(volumeBox(i).g, dp(d, l));
+        scattered = scattered + colour[i] * volumePhase(volumeBox(i).g, dp(d, q.l));
       // A lamp is at least 20 cm across here, or the fog next to it sparkles.
-      source = source + scattered * light.power * through * (light.point ? 1 / fmax(r2, .04f) : 1.f);
+      source = source + scattered * q.power * through * fmin(q.fall, 25.f);
     }
     #ifdef __METAL_VERSION__
     const float opacity = 1.f - exp(-density * step);

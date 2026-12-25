@@ -14,6 +14,7 @@ using namespace metal;
 #define FN_ONCE __device__ __noinline__   // OptiX compiles forever when these are copied to every caller
 #else
 #define FN __host__ __device__ inline
+#define FN_ONCE __host__ __device__ __noinline__   // nvcc 12.9 makes wrong code when everything is one function
 #endif
 #else
 #define DEV
@@ -49,11 +50,17 @@ struct VolumeLight { F position, power; float radiusSquared; };
 // Part of a fibre from a to b with the radii ra and rb. tone scales the absorption of the strand.
 struct HairSegment { F a, b; float ra, rb, tone; int material; };
 #endif
+#ifdef ALAYA_SPHERES
+struct Sphere { F c; float r; int material; };
+#endif
 #ifdef ALAYA_INSTANCES
 // A copy of a shared part: rows of its rotation, the root nodes of the part (-1 = none), its first
-// triangle and fibre, and a material slot for all of it (-1 = as in the part).
-struct Instance { F x, y, z, offset; float scale; int tri, hair, firstTri, firstHair, material, part; };
-struct Part { int tri, tris, hair, hairs, triRoot, hairRoot; };
+// triangle, fibre and sphere, and a material slot for all of it (-1 = as in the part).
+struct Instance { F x, y, z, offset; float scale; int tri, hair, ball, firstTri, firstHair, firstBall, material, part; };
+struct Part { int tri, tris, hair, hairs, ball, balls, triRoot, hairRoot, ballRoot; };
+#endif
+#if defined(ALAYA_HAIR) || defined(ALAYA_SPHERES) || defined(ALAYA_INSTANCES)
+#define ALAYA_MORE_GEOMETRY   // intersectScene() has more to test than triangles and implicit surfaces
 #endif
 struct Scene {
   DEV const Primitive *t;
@@ -86,6 +93,10 @@ struct Scene {
 #ifdef ALAYA_HAIR
   DEV const HairSegment *hair;
   DEV const Bounds *hairNodes;
+#endif
+#ifdef ALAYA_SPHERES
+  DEV const Sphere *spheres;
+  DEV const Bounds *sphereNodes;
 #endif
 #ifdef ALAYA_INSTANCES
   DEV const Instance *inst;
@@ -122,14 +133,14 @@ struct Hit {
   int index;
   float dist;
   float u, v;     // barycentric weights of e and f at the hit point
-#ifdef ALAYA_HAIR
-  int segment;
+#if defined(ALAYA_HAIR) || defined(ALAYA_SPHERES)
+  int segment;    // number of the fibre segment or sphere
 #endif
 #ifdef ALAYA_INSTANCES
   int instance;   // 1 + the copy that was hit; 0 = geometry in world space
 #endif
 };
-#if defined(ALAYA_HAIR) || defined(ALAYA_INSTANCES)
+#ifdef ALAYA_MORE_GEOMETRY
 FN float boxEntry(DEV const Bounds &b, F o, F inv, float end) {
   const F a = (b.lo - o) * inv, c = (b.hi - o) * inv;
   const float n = fmax(0.f, fmax(fmin(a.x, c.x), fmax(fmin(a.y, c.y), fmin(a.z, c.z))));
@@ -176,6 +187,9 @@ FN HairSegment segmentAt(Scene g, Hit hit) {
 #endif
 // A box filled by a DR :volume shader. slot selects the shader.
 struct VolumeBox { F lo, hi, ambient; float g; int slot; };
+// Size of a light. shape: 0 = point or direction, 1 = rectangle, 2 = ellipse, 3 = sphere. u and v
+// reach from the centre to the edges, n is the side that shines. A sphere has its radius in u.x.
+struct AreaLight { int shape; F n, u, v; float area; int visible; };
 #if defined(ALAYA_LISP_CORE)
 namespace drl {
 float displacement(int slot,F p);
@@ -207,8 +221,8 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
 }
 #else
 // Balanced median splits keep traversal depth below 48.
-#if defined(ALAYA_HAIR) || defined(ALAYA_INSTANCES)
-FN Hit intersectSolids(Scene g, F o, F d, float maxT, bool shadow) {   // hair.hpp and instances.hpp add the rest
+#ifdef ALAYA_MORE_GEOMETRY
+FN Hit intersectSolids(Scene g, F o, F d, float maxT, bool shadow) {   // the rest is added below
 #else
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
 #endif
@@ -351,8 +365,29 @@ FN_ONCE Eval evaluateBSDF(Mat a, F n, F v, F l, float prob) {
 #ifdef ALAYA_HAIR
 #include "hair.hpp"
 #endif
+#ifdef ALAYA_SPHERES
+#include "spheres.hpp"
+#endif
 #ifdef ALAYA_INSTANCES
 #include "instances.hpp"
+#endif
+#if defined(ALAYA_MORE_GEOMETRY) && !defined(ALAYA_RT_DEVICE)
+FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
+  Hit hit = intersectSolids(g, o, d, maxT, shadow);
+#ifdef ALAYA_HAIR
+  if (!(shadow && hit.index >= 0)) hit = walkHair(g, 0, o, d, hit, shadow);
+#endif
+#ifdef ALAYA_SPHERES
+  if (!(shadow && hit.index >= 0)) hit = walkSpheres(g, 0, o, d, .00008f, hit, shadow);
+#endif
+#ifdef ALAYA_INSTANCES
+  if (!(shadow && hit.index >= 0)) hit = intersectInstances(g, o, d, hit, shadow);
+#endif
+  return hit;
+}
+#endif
+#if defined(ALAYA_GRAPH) || defined(D_GRAPH)
+#include "lights.hpp"
 #endif
 FN F skyLight(F d) {
   float f = sat(d.z * 1.5f);
@@ -469,8 +504,12 @@ FN Mat glassMaterial(Scene g, Hit hit) {
 #ifdef ALAYA_HAIR
   if (hit.index == hairIndex) return a;
 #endif
-#ifdef ALAYA_DEVICE
   int slot;
+#ifdef ALAYA_SPHERES
+  if (hit.index == sphereIndex) slot = sphereAt(g, hit).material;
+  else
+#endif
+#ifdef ALAYA_DEVICE
   if (hit.index == 2147483647) slot = dObject(int(hit.u)).slot;
   else slot = primitiveAt(g, hit).m - 12;
   if (slot >= 0) {
@@ -478,7 +517,6 @@ FN Mat glassMaterial(Scene g, Hit hit) {
     a = {mat.color, mat.rough, mat.metal, mat.ior};
   }
 #else
-  int slot;
   if (hit.index == sdfIndex)
     slot = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
   else slot = primitiveAt(g, hit).m - 12;
@@ -493,6 +531,9 @@ FN Mat glassMaterial(Scene g, Hit hit) {
 // The normal from the winding or field, not turned toward the ray. It tells
 // whether a ray is entering or leaving a solid.
 FN F outwardNormal(Scene g, Hit hit, F p) {
+#ifdef ALAYA_SPHERES
+  if (hit.index == sphereIndex) return norm(p - sphereAt(g, hit).c);
+#endif
 #ifdef ALAYA_DEVICE
   if (hit.index == 2147483647) return dNormal(g, int(hit.u), p);
 #else
@@ -503,14 +544,20 @@ FN F outwardNormal(Scene g, Hit hit, F p) {
   return norm(cp(t.e, t.f));
 }
 
-// Light reaching o along l. Glass tints shadow rays but does not bend them.
-FN_ONCE F solidThrough(Scene g, F o, F l, float end) {
+#ifdef ALAYA_SPHERES
+constexpr int glassLimit = 64;   // spray and dew: many drops in a row
+#else
+constexpr int glassLimit = 16;
+#endif
+// Light reaching o along l. Glass tints shadow rays but does not bend them. clear: nothing at all in between.
+FN_ONCE F solidThrough(Scene g, F o, F l, float end, LOCAL bool &clear) {
   Hit h = intersectScene(g, o, l, end, true);
-  if (h.index < 0) return {1, 1, 1};
+  clear = h.index < 0;
+  if (clear) return {1, 1, 1};
   if (glassMaterial(g, h).ior <= 0) return {0, 0, 0};
   F through = {1, 1, 1};
   float start = 0;
-  for (int k = 0; k < 16; k++) {
+  for (int k = 0; k < glassLimit; k++) {
     h = intersectScene(g, o + l * start, l, end - start, false);
     if (h.index < 0) return through;
     Mat glass = glassMaterial(g, h);
@@ -526,12 +573,16 @@ FN_ONCE F solidThrough(Scene g, F o, F l, float end) {
 #endif
 
 // The same, with the light lost in volumes on the way.
-FN F shadowThrough(Scene g, F o, F l, float end) {
-  F through = solidThrough(g, o, l, end);
+FN F shadowThrough(Scene g, F o, F l, float end, LOCAL bool &clear) {
+  F through = solidThrough(g, o, l, end, clear);
 #ifdef ALAYA_VOLUMES
   if (through.x > 0 || through.y > 0 || through.z > 0) through = through * volumeThrough(o, l, end);
 #endif
   return through;
+}
+FN F shadowThrough(Scene g, F o, F l, float end) {
+  bool clear;
+  return shadowThrough(g, o, l, end, clear);
 }
 #endif
 #ifdef ALAYA_LISP
@@ -541,18 +592,40 @@ FN F shadowThrough(Scene g, F o, F l, float end) {
 #define ALAYA_VOLUME_SCATTER
 #include "scene_volume.hpp"
 #endif
+// Light found by the ray of the last bounce. pdf is that of the ray, see lightPdf below.
+FN F lastRay(Scene g, F o, F d, float pdf) {
+#ifdef ALAYA_AREA_LIGHTS
+  const LightHit light = hitLight(o, d, 1e8f, false);
+  if (light.index >= 0)
+    return pdf != 0 && intersectScene(g, o, d, .9999f * light.dist, true).index < 0 ? light.radiance * bounceShare(pdf, light.pdf) : F{0, 0, 0};
+#endif
+  return d.z > 0 && intersectScene(g, o, d, 150, true).index < 0 ? skyLight(d) : F{0, 0, 0};
+}
 FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
   F o = cam.eye, energy = {1, 1, 1}, result = {0, 0, 0};
   F sunDir = norm(F{sin(cam.azimuth), cos(cam.azimuth), .78f});
-  int glassHits = 0;   // the first 16 glass interfaces do not use up bounces
+  int glassHits = 0;   // the first glassLimit interfaces do not use up bounces
+  // Density with which the last bounce chose d. -1: only mirrors and glass so far, no light was sampled
+  // for this ray. 0: the lights are counted already.
+  float lightPdf = -1;
   for (int bounce = 0; bounce <= cam.depth; bounce++) {
     float ground = d.z < -.0001f && o.z > 0 ? -o.z / d.z : 1e8f;
 #ifdef ALAYA_CLOUDS
     ground=1.e8f;
 #endif
     Hit hit = intersectScene(g, o, d, ground, false);
+#ifdef ALAYA_AREA_LIGHTS
+    const LightHit lamp = hitLight(o, d, hit.dist, bounce == 0 && glassHits == 0);
+    if (lamp.index >= 0) hit.dist = lamp.dist;
+#endif
 #ifdef ALAYA_VOLUMES
     scatterVolumes(g, o, d, hit.dist, bounce ? (ALAYA_VOLUME_STEPS + 3) / 4 : ALAYA_VOLUME_STEPS, energy, result, s);
+#endif
+#ifdef ALAYA_AREA_LIGHTS
+    if (lamp.index >= 0) {
+      if (lightPdf != 0) result = result + energy * lamp.radiance * bounceShare(lightPdf, lamp.pdf);
+      break;
+    }
 #endif
     if (bounce == 0 && hit.index < 0) {
       float y = sat(.55f + dp(d, cam.up) * 2.6f);
@@ -575,25 +648,22 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       // Light scatters all around a fibre, so there is no normal and no offset from the surface.
       const HairLobes fibre = hairAt(g, hit, d * (-1.f));
       o = o + d * hit.dist;
-#ifdef D_GRAPH
-      for (int li = 0; li < D_LIGHTS; li++) {
-        const DLight light = dLight(li);
-#else
-      for (const Emitter &light : emitters) {
-#endif
-        const F delta = light.point ? light.v - o : light.v * (-1.f);
-        const float r2 = fmax(dp(delta, delta), 1e-8f);
-        const F l = norm(delta), through = shadowThrough(g, o, l, light.point ? sqrt(r2) : 1e8f);
-        if (through.x > 0 || through.y > 0 || through.z > 0)
-          result = result + energy * evaluateHair(fibre, l).weight * light.power * (light.point ? 1.f / r2 : 1.f) * through;
+      for (int li = 0; li < lightCount(); li++) {
+        const LightRay q = lightRay(li, o, s);
+        bool clear = false;
+        const F through = q.fall > 0 ? shadowThrough(g, o, q.l, q.end, clear) : F{0, 0, 0};
+        if (through.x > 0 || through.y > 0 || through.z > 0) {
+          const Eval e = evaluateHair(fibre, q.l);
+          result = result + energy * e.weight * q.power * q.fall * through * (clear ? lightShare(q.pdf, e.pdf) : 1.f);
+        }
       }
       d = sampleHair(fibre, s);
       const Eval e = evaluateHair(fibre, d);
       if (!(e.pdf > 1e-8f)) break;
       energy = energy * e.weight * (1 / e.pdf);
+      lightPdf = e.pdf;
       if (bounce == cam.depth) {
-        if (d.z > 0 && intersectScene(g, o, d, 150, true).index < 0)
-          result = result + energy * skyLight(d);
+        result = result + energy * lastRay(g, o, d, lightPdf);
         break;
       }
       continue;
@@ -601,6 +671,17 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
 #endif
     F p = o + d * hit.dist, n = {0, 0, 1};
     int m = 10;
+    float gap = .00045f;
+#ifdef ALAYA_SPHERES
+    if (hit.index == sphereIndex) {
+      const Sphere q = sphereAt(g, hit);
+      n = norm(p - q.c);
+      p = q.c + n * q.r;   // more accurate than the distance along the ray
+      gap = sphereGap(q);
+      if (dp(n, d) > 0) n = n * (-1.f);
+      m = 12 + q.material;
+    } else
+#endif
 #ifdef ALAYA_DEVICE
     if(hit.index==2147483647){
       n=dNormal(g,int(hit.u),p);
@@ -661,14 +742,15 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
         fresnel = f0 + (1 - f0) * (x * x * x * x * x);
       }
       if (rand01(s) < fresnel) {
-        o = p + n * .00045f;
+        o = p + n * gap;
         d = d - n * (2 * dp(d, n));
       } else {
-        o = p - n * .00045f;
+        o = p - n * gap;
         d = norm(d * eta + n * (eta * cosI - sqrt(k)));
         if (entering) energy = energy * a.base;
       }
-      if (glassHits < 16) {
+      if (lightPdf > 0) lightPdf = 0;   // shadow rays went straight through the glass
+      if (glassHits < glassLimit) {
         glassHits++;
         bounce--;
       }
@@ -716,50 +798,49 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       if(size>1e-12f && size<1e12f) n=norm(bumped);
     }
     if (slot >= 0 && drl::shaderFor(slot) >= 0) {
-      const drl::Shade sh = drl::shade(g, cam.eye, slot, p, n, d, a.base, hit.u, hit.v);
+#ifdef ALAYA_AREA_LIGHTS
+      const float lightX = rand01(s), lightY = rand01(s);
+#else
+      const float lightX = 0, lightY = 0;
+#endif
+      const drl::Shade sh = drl::shade(g, cam.eye, slot, p, n, d, a.base, hit.u, hit.v, lightX, lightY);
       result = result + energy * sh.direct;
       const float wd = sh.diffuse.x + sh.diffuse.y + sh.diffuse.z;
       const float wr = sh.reflect.x + sh.reflect.y + sh.reflect.z;
       if (wd + wr <= 0) break;
       const float pd = wd / (wd + wr);
-      o = p + n * .00045f;
+      o = p + n * gap;
       if (rand01(s) < pd) {
+        lightPdf = 0;
         const float u1 = rand01(s), u2 = rand01(s) * 6.2831853f;
         d = sampleAxis(n, sqrt(u1), u2);
         energy = energy * sh.diffuse * (1 / pd);
       } else {
         d = sh.mirror;
+        lightPdf = -1;
         energy = energy * sh.reflect * (1 / (1 - pd));
       }
       if (dp(n, d) <= 0) break;
       if (bounce == cam.depth) {
-        if (d.z > 0 && intersectScene(g, o, d, 150, true).index < 0)
-          result = result + energy * skyLight(d);
+        result = result + energy * lastRay(g, o, d, lightPdf);
         break;
       }
       continue;
     }
 #endif
     F v = d * (-1.f);
-    o = p + n * .00045f;
+    o = p + n * gap;
     float prob = .13f + .72f * a.metallic;
     float u = rand01(s), phi = rand01(s) * 6.2831853f;
 #if defined(ALAYA_GRAPH) || defined(D_GRAPH)
-#ifdef D_GRAPH
-    for(int li=0;li<D_LIGHTS;li++){
-      DLight light=dLight(li);
-#else
-    for(const Emitter &light:emitters){
-#endif
-      F delta=light.point ? light.v-o : light.v*(-1.f);
-      float r2=fmax(dp(delta,delta),1e-8f);
-      F l=norm(delta);
-      float end=light.point ? sqrt(r2) : 1e8f;
-      F through={0,0,0};
-      if(dp(n,l)>0) through=shadowThrough(g,o,l,end);
-      if(through.x>0 || through.y>0 || through.z>0) {
-        F weight=evaluateBSDF(a,n,v,l,prob).weight;
-        result=result+energy*weight*light.power*(light.point ? 1.f/r2 : 1.f)*through;
+    for (int li = 0; li < lightCount(); li++) {
+      const LightRay q = lightRay(li, o, s);
+      F through = {0, 0, 0};
+      bool clear = false;
+      if (q.fall > 0 && dp(n, q.l) > 0) through = shadowThrough(g, o, q.l, q.end, clear);
+      if (through.x > 0 || through.y > 0 || through.z > 0) {
+        const Eval e = evaluateBSDF(a, n, v, q.l, prob);
+        result = result + energy * e.weight * q.power * q.fall * through * (clear ? lightShare(q.pdf, e.pdf) : 1.f);
       }
     }
 #else
@@ -792,9 +873,9 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       break;
     Eval e = evaluateBSDF(a, n, v, d, prob);
     energy = energy * e.weight * (1 / fmax(e.pdf, 1e-8f));
+    lightPdf = fmax(e.pdf, 1e-8f);
     if (bounce == cam.depth) {
-      if (d.z > 0 && intersectScene(g, o, d, 150, true).index < 0)
-        result = result + energy * skyLight(d);
+      result = result + energy * lastRay(g, o, d, lightPdf);
       break;
     }
   }

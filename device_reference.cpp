@@ -21,6 +21,9 @@ void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F
 #ifdef ALAYA_HAIR
             ,const vector<HairSegment>& hair,const vector<Bounds>& hairNodes
 #endif
+#ifdef ALAYA_SPHERES
+            ,const vector<Sphere>& spheres,const vector<Bounds>& sphereNodes
+#endif
 #ifdef ALAYA_INSTANCES
             ,const vector<Part>&,const vector<Instance>& copies,const vector<Bounds>& copyNodes
 #endif
@@ -39,6 +42,10 @@ void gpuRun(const vector<Primitive>& t,const vector<Bounds>& b,Camera c,vector<F
 #ifdef ALAYA_HAIR
   g.hair=hair.data();
   g.hairNodes=hairNodes.data();
+#endif
+#ifdef ALAYA_SPHERES
+  g.spheres=spheres.data();
+  g.sphereNodes=sphereNodes.data();
 #endif
 #ifdef ALAYA_INSTANCES
   g.inst=copies.data();

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from graph import Blob, Bulk, Curves, Graph, has_curves, Transform, lens_code, volume_code
+from graph import Blob, Bulk, Curves, Graph, has, has_curves, light_code, Spheres, Transform, lens_code, volume_code
 
 ROOT=Path(__file__).resolve().parent
 
@@ -20,7 +20,7 @@ def device_code(scene, generate, vec, num, share=False):
     functions=[]
     dispatch=[]
     if graph:
-        lines+=['#define D_GRAPH 1',*lens_code(scene,num)]
+        lines+=['#define D_GRAPH 1',*lens_code(scene,num),*light_code(scene,vec,num)]
         if scene.volumes: lines.append(volume_code(scene,vec,num))
         for k,(c,r,m) in scene.materials.items():
             materials.append([vec(c),num(r),num(m),num(scene.ior.get(k,0))])
@@ -48,7 +48,7 @@ def device_code(scene, generate, vec, num, share=False):
                 float(amplitude),float(lipschitz),param('freq',.9),param('phase',0.),
                 param('crest',0.),param('angle',0.),param('detail',.55)]
     for w,mat,data in entries:
-        if isinstance(data,(Path,Curves)):
+        if isinstance(data,(Path,Curves,Spheres)):
             continue
         slot=list(scene.materials).index(mat) if graph else 0
         first=0
@@ -113,8 +113,13 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if has_curves(scene):
         if chosen=='metal': raise ValueError('curves need the CPU, CUDA or OptiX backend')
         base.append('-DALAYA_HAIR')
+    if has(scene,Spheres):
+        if chosen=='metal': raise ValueError('spheres need the CPU, CUDA or OptiX backend')
+        base.append('-DALAYA_SPHERES')
+    if getattr(scene,'areas',None) and chosen=='metal': raise ValueError('area lights need the CPU, CUDA or OptiX backend')
     shared=(folder/'placements.bin').is_file()   # written by compile_graph()
     if shared: base.append('-DALAYA_INSTANCES')
+    geometry=[f for f in base if f in ('-DALAYA_HAIR','-DALAYA_SPHERES','-DALAYA_INSTANCES')]
     nvidia=chosen in ('cuda','optix')   # optix: the same renderer with rays on the RT cores
     lisp=[]
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None)
@@ -167,9 +172,9 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
                     code=ROOT/'build'/f'rt-{key}.optixir'   # OptiX keeps the compiled form of the same file in its own cache
                     if not code.is_file():
                         run(['nvcc','-std=c++17','-O3','-optix-ir','-DALAYA_ACCEL','-DALAYA_RT_DEVICE',*lisp,
-                             *[f for f in base if f in ('-DALAYA_HAIR','-DALAYA_INSTANCES')],'-I'+str(folder),'-I'+str(sdk),'rt.cu','-o',code])
+                             *geometry,'-I'+str(folder),'-I'+str(sdk),'rt.cu','-o',code])
                     tree+=[f'-DALAYA_RT_CODE="{code}"','-I'+str(sdk),'-ldl']
-                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,*[f for f in base if f in ('-DALAYA_HAIR','-DALAYA_INSTANCES')],'-arch=native',
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,*geometry,'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
                 run(base+lisp+['device_reference.cpp',obj,'-o',exe])

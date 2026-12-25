@@ -71,16 +71,8 @@ struct Tracer {
     in.triangleArray.numSbtRecords = 1;
     return build(in, true);
   }
-#ifdef ALAYA_HAIR
-  OptixTraversableHandle fibres(const HairSegment *hair, size_t n) {
+  OptixTraversableHandle boxes(const vector<OptixAabb> &box) {
     const unsigned flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
-    vector<OptixAabb> box;
-    box.reserve(n);
-    for (size_t i = 0; i < n; i++) {
-      const HairSegment &q = hair[i];
-      box.push_back({min(q.a.x - q.ra, q.b.x - q.rb), min(q.a.y - q.ra, q.b.y - q.rb), min(q.a.z - q.ra, q.b.z - q.rb),
-                     max(q.a.x + q.ra, q.b.x + q.rb), max(q.a.y + q.ra, q.b.y + q.rb), max(q.a.z + q.ra, q.b.z + q.rb)});
-    }
     Buffer data(box.data(), box.size() * sizeof(OptixAabb));
     const CUdeviceptr at = data.at();
     OptixBuildInput in{};
@@ -91,10 +83,36 @@ struct Tracer {
     in.customPrimitiveArray.numSbtRecords = 1;
     return build(in, true);
   }
+#ifdef ALAYA_HAIR
+  OptixTraversableHandle fibres(const HairSegment *hair, size_t n) {
+    vector<OptixAabb> box;
+    box.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+      const HairSegment &q = hair[i];
+      box.push_back({min(q.a.x - q.ra, q.b.x - q.rb), min(q.a.y - q.ra, q.b.y - q.rb), min(q.a.z - q.ra, q.b.z - q.rb),
+                     max(q.a.x + q.ra, q.b.x + q.rb), max(q.a.y + q.ra, q.b.y + q.rb), max(q.a.z + q.ra, q.b.z + q.rb)});
+    }
+    return boxes(box);
+  }
+#endif
+#ifdef ALAYA_SPHERES
+  OptixTraversableHandle balls(const Sphere *s, size_t n) {
+    vector<OptixAabb> box;
+    box.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+      const F c = s[i].c;
+      const float r = s[i].r + 2e-7f * (fabsf(c.x) + fabsf(c.y) + fabsf(c.z));
+      box.push_back({c.x - r, c.y - r, c.z - r, c.x + r, c.y + r, c.z + r});
+    }
+    return boxes(box);
+  }
 #endif
   Tracer(const vector<Primitive> &t
 #ifdef ALAYA_HAIR
          , const vector<HairSegment> &hair
+#endif
+#ifdef ALAYA_SPHERES
+         , const vector<Sphere> &spheres
 #endif
 #ifdef ALAYA_INSTANCES
          , const vector<Part> &parts, const vector<Instance> &copies
@@ -111,7 +129,7 @@ struct Tracer {
       OptixInstance i{};
       i.transform[0] = i.transform[5] = i.transform[10] = 1;
       i.instanceId = id;
-      i.sbtOffset = id % 2;
+      i.sbtOffset = id % 4;
       i.visibilityMask = 255;
       i.traversableHandle = h;
       inst.push_back(i);
@@ -122,7 +140,10 @@ struct Tracer {
 #ifdef ALAYA_HAIR
     if (parts[0].hair) add(fibres(&hair[0], parts[0].hair), rtHair);
 #endif
-    vector<OptixTraversableHandle> solid, fur;
+#ifdef ALAYA_SPHERES
+    if (parts[0].ball) add(balls(&spheres[0], parts[0].ball), rtSpheres);
+#endif
+    vector<OptixTraversableHandle> solid, fur, round;
     for (const Part &p : parts) {
       solid.push_back(p.tris ? triangles(&t[p.tri], p.tris) : 0);
 #ifdef ALAYA_HAIR
@@ -130,13 +151,18 @@ struct Tracer {
 #else
       fur.push_back(0);
 #endif
+#ifdef ALAYA_SPHERES
+      round.push_back(p.balls ? balls(&spheres[p.ball], p.balls) : 0);
+#else
+      round.push_back(0);
+#endif
     }
     for (size_t k = 0; k < copies.size(); k++) {
       const Instance &q = copies[k];
-      const OptixTraversableHandle part[2] = {solid[q.part], fur[q.part]};
-      for (unsigned kind = 0; kind < 2; kind++) {
+      const OptixTraversableHandle part[rtKinds] = {solid[q.part], fur[q.part], round[q.part]};
+      for (unsigned kind = 0; kind < rtKinds; kind++) {
         if (!part[kind]) continue;
-        add(part[kind], unsigned(2 * k + 2) + kind);
+        add(part[kind], unsigned(4 * k + 4) + kind);
         const float m[12] = {q.x.x * q.scale, q.x.y * q.scale, q.x.z * q.scale, q.offset.x, q.y.x * q.scale, q.y.y * q.scale,
                              q.y.z * q.scale, q.offset.y, q.z.x * q.scale, q.z.y * q.scale, q.z.z * q.scale, q.offset.z};
         memcpy(inst.back().transform, m, sizeof m);
@@ -146,6 +172,9 @@ struct Tracer {
     if (!t.empty()) add(triangles(t.data(), t.size()), 0);
 #ifdef ALAYA_HAIR
     add(fibres(hair.data(), hair.size()), rtHair);
+#endif
+#ifdef ALAYA_SPHERES
+    add(balls(spheres.data(), spheres.size()), rtSpheres);
 #endif
 #endif
     if (!inst.empty()) {
@@ -182,30 +211,34 @@ struct Tracer {
       n = sizeof text;
     };
     logged(optixModuleCreate(context, &mo, &po, code.data(), code.size(), text, &n, &module), "module");
-    OptixProgramGroupDesc d[5]{};
+    OptixProgramGroupDesc d[6]{};   // the hit groups are in the order of the kinds in rt_params.h
     d[0].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
     d[0].raygen = {module, "__raygen__path"};
     d[1].kind = OPTIX_PROGRAM_GROUP_KIND_MISS;
     d[1].miss = {module, "__miss__none"};
-    d[2].kind = d[3].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+    d[2].kind = d[3].kind = d[4].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
 #ifdef ALAYA_HAIR
     d[3].hitgroup.moduleIS = module;
     d[3].hitgroup.entryFunctionNameIS = "__intersection__hair";
 #endif
-    d[4].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
-    d[4].raygen = {module, "__raygen__guide"};
+#ifdef ALAYA_SPHERES
+    d[4].hitgroup.moduleIS = module;
+    d[4].hitgroup.entryFunctionNameIS = "__intersection__sphere";
+#endif
+    d[5].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
+    d[5].raygen = {module, "__raygen__guide"};
     OptixProgramGroupOptions go{};
-    OptixProgramGroup group[5];
-    logged(optixProgramGroupCreate(context, d, 5, &go, text, &n, group), "programs");
+    OptixProgramGroup group[6];
+    logged(optixProgramGroupCreate(context, d, 6, &go, text, &n, group), "programs");
     OptixPipelineLinkOptions lo{1};
-    logged(optixPipelineCreate(context, &po, &lo, group, 5, text, &n, &pipeline), "pipeline");
+    logged(optixPipelineCreate(context, &po, &lo, group, 6, text, &n, &pipeline), "pipeline");
     OptixStackSizes stack{};
     for (auto g : group) ok(optixUtilAccumulateStackSizes(g, &stack, pipeline), "stack");
     unsigned a, b, c;
     ok(optixUtilComputeStackSizes(&stack, 1, 0, 0, &a, &b, &c), "stack");
     ok(optixPipelineSetStackSize(pipeline, a, b, c, 2), "stack");
-    struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record { char head[OPTIX_SBT_RECORD_HEADER_SIZE]; } rec[5];
-    for (int i = 0; i < 5; i++) ok(optixSbtRecordPackHeader(group[i], &rec[i]), "record");
+    struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record { char head[OPTIX_SBT_RECORD_HEADER_SIZE]; } rec[6];
+    for (int i = 0; i < 6; i++) ok(optixSbtRecordPackHeader(group[i], &rec[i]), "record");
     keep.emplace_back(rec, sizeof rec);
     const CUdeviceptr at = keep.back().at();
     sbt.raygenRecord = at;
@@ -213,12 +246,12 @@ struct Tracer {
     sbt.missRecordStrideInBytes = sbt.hitgroupRecordStrideInBytes = sizeof(Record);
     sbt.missRecordCount = 1;
     sbt.hitgroupRecordBase = at + 2 * sizeof(Record);
-    sbt.hitgroupRecordCount = 2;
+    sbt.hitgroupRecordCount = rtKinds;
   }
   void run(const RtParams &p, bool guide = false) {
     Buffer data(&p, sizeof p);
     OptixShaderBindingTable t = sbt;
-    if (guide) t.raygenRecord += 4 * OPTIX_SBT_RECORD_ALIGNMENT * ((OPTIX_SBT_RECORD_HEADER_SIZE + OPTIX_SBT_RECORD_ALIGNMENT - 1) / OPTIX_SBT_RECORD_ALIGNMENT);
+    if (guide) t.raygenRecord += 5 * OPTIX_SBT_RECORD_ALIGNMENT * ((OPTIX_SBT_RECORD_HEADER_SIZE + OPTIX_SBT_RECORD_ALIGNMENT - 1) / OPTIX_SBT_RECORD_ALIGNMENT);
     ok(optixLaunch(pipeline, 0, data.at(), sizeof p, &t, unsigned(p.camera.w * p.camera.h), 1, 1), "launch");
     cu(cudaDeviceSynchronize());
   }
