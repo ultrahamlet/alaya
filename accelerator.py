@@ -13,7 +13,7 @@ from graph import Blob, Bulk, Curves, Graph, has_curves, Transform, lens_code, v
 ROOT=Path(__file__).resolve().parent
 
 
-def device_code(scene, generate, vec, num):
+def device_code(scene, generate, vec, num, share=False):
     graph=isinstance(scene,Graph)
     lines=[]
     objects,materials,lights=[],[],[]
@@ -26,7 +26,7 @@ def device_code(scene, generate, vec, num):
             materials.append([vec(c),num(r),num(m),num(scene.ior.get(k,0))])
         for k,v,c,intensity in scene.lights.values():
             lights.append([vec(v),vec([x*intensity for x in c]),str(int(k=='position'))])
-        entries=list(scene.flatten())
+        entries=scene.split()[0] if share else list(scene.flatten())
     else:
         materials.append([vec(scene.color),'.36f','0.f'])
         entries=[(Transform(scene.offset,scale=scene.scale),None,(scene.shape,scene.radius))]
@@ -113,6 +113,8 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if has_curves(scene):
         if chosen=='metal': raise ValueError('curves need the CPU, CUDA or OptiX backend')
         base.append('-DALAYA_HAIR')
+    shared=(folder/'placements.bin').is_file()   # written by compile_graph()
+    if shared: base.append('-DALAYA_INSTANCES')
     nvidia=chosen in ('cuda','optix')   # optix: the same renderer with rays on the RT cores
     lisp=[]
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None)
@@ -149,7 +151,7 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
             (folder/'drshaders.inc').write_text(dr_lisp.header(scene, metal=chosen in ('metal','reference')))
             if chosen!='metal': lisp=['-DALAYA_LISP']
         if chosen!='cpu':
-            (folder/'device.inc').write_text(device_code(scene,generate,vec,num))
+            (folder/'device.inc').write_text(device_code(scene,generate,vec,num,shared))
             obj=folder/'host.o'
             tree=['-DALAYA_CUDA_TREE'] if nvidia else []
             if chosen=='optix': tree.append('-DALAYA_RT')
@@ -165,9 +167,9 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
                     code=ROOT/'build'/f'rt-{key}.optixir'   # OptiX keeps the compiled form of the same file in its own cache
                     if not code.is_file():
                         run(['nvcc','-std=c++17','-O3','-optix-ir','-DALAYA_ACCEL','-DALAYA_RT_DEVICE',*lisp,
-                             *[f for f in base if f=='-DALAYA_HAIR'],'-I'+str(folder),'-I'+str(sdk),'rt.cu','-o',code])
+                             *[f for f in base if f in ('-DALAYA_HAIR','-DALAYA_INSTANCES')],'-I'+str(folder),'-I'+str(sdk),'rt.cu','-o',code])
                     tree+=[f'-DALAYA_RT_CODE="{code}"','-I'+str(sdk),'-ldl']
-                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,*[f for f in base if f=='-DALAYA_HAIR'],'-arch=native',
+                run(['nvcc','-std=c++17','-O3','-DALAYA_ACCEL',*lisp,*tree,*[f for f in base if f in ('-DALAYA_HAIR','-DALAYA_INSTANCES')],'-arch=native',
                      '-I'+str(folder),'cuda.cu',obj,'-o',exe])
             else:
                 run(base+lisp+['device_reference.cpp',obj,'-o',exe])

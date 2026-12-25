@@ -98,12 +98,11 @@ v0.2 は Z 上向き。カメラと render は各1個、light と描画対象は
 | material | color は線形 RGB、roughness は 0.02〜1、metallic は 0〜1 |
 | object | sdf または mesh を1個指定。SDF は material が必須。境界球 radius は既定 9。OBJ は material を省くと従来の m 番号を使う |
 | group | children に子の名前を列挙。親を複数持つ配置とループは禁止 |
-| instance | source に object 名を指定。元の形状と材質を参照し、配置は独立。material を上書き可能。元の object 自体も描画する |
+| instance | source に object か group の名前を指定。元の形状と材質を参照し、配置は独立（元の offset、rotate、scale は使わない）。object なら material を上書き可能。元の object や group 自体も描画する。OBJ と毛は共有する（「[インスタンス](#インスタンス)」） |
 
 object、instance、group はローカル座標で正の一様 scale、rotate（度、X→Y→Z）、
 offset の順に適用し、親の変換を合成する。SDF 内部は v0.1 と同じ軸変換を先に適用。
-同じ SDF には共通の C++ 評価関数を生成する。OBJ は配置ごとに三角形に展開して
-単一 BVH を構築するため、大量配置時にはメモリが増える。SDF は配置ごとに境界球を検査する。
+同じ SDF には共通の C++ 評価関数を生成する。SDF は配置ごとに境界球を検査する。
 光源とカメラはワールド座標。SSQ の全シーン自動変換、GPU、MCP は未対応。
 
 ## v0.3 — Alaya 3.2 Phase 3（CPU）
@@ -379,7 +378,7 @@ python3 test_lens.py cuda                             # 検査
   ぬいぐるみは .35〜.5 が目安。metallic は無視する。ior、shader、bump、displacement は併用できない。
 - 反射は Chiang ほか 2016 の式（表面の反射、透過、内部反射）。明るい色の毛は光が何度も抜けるので、
   render の depth を 8 以上にする。小さいと暗くなる。
-- offset、rotate、scale、group、instance が使える。scale は太さにもかかる。instance は毛の本数だけメモリが増える。
+- offset、rotate、scale、group、instance が使える。scale は太さにもかかる。instance は毛を共有する。
 - 物体の表面から出た光線は 0.00045 だけ離れた所から始まる。毛の半径がこれより十分大きくなる長さの単位を選ぶ
   （人の髪ならセンチメートル。メートルでは根元の影が抜ける）。
 - 未対応: Metal、`./alaya clouds`、MCP。
@@ -391,4 +390,31 @@ python3 test_lens.py cuda                             # 検査
 python3 examples/teddy/make.py                                   # クマの形と毛を作る
 BACKEND=cuda ./alaya examples/teddy/Teddy.alaya build/Teddy.png
 python3 test_hair.py cuda                                        # 検査
+```
+
+## インスタンス
+
+同じ形を何度も置くときは instance を使う。OBJ と毛（curves）は 1 つだけメモリに置き、コピーごとには
+位置、向き、大きさだけを持つ。group も指定できるので、幹、葉、雪からなる木を 1 行で植えられる。
+
+```lisp
+(group "fir" (children "bark" "needles" "snow"))
+(instance "fir 1" (source "fir") (offset 4 9 0) (rotate 0 0 130) (scale .8))
+(instance "fir 2" (source "fir") (offset -6 12 0) (rotate 2 0 40))
+```
+
+- コピーごとに変えられるのは配置と、source が object のときの material。毛の本数や濃さのばらつきは全部同じになる。
+- 共有するのは OBJ と毛だけ。group の中の SDF と Blob は、これまでどおりコピーの数だけ 1 つずつ調べるので、
+  何百個も置く物には使わない。
+- instance に指定された group の中にある instance は、その group の中では展開する。
+- Metal と `./alaya clouds` は、絵は同じだが共有せずに展開する。Modeler の表示は group の instance に未対応。
+- `ALAYA_DRAW_OUT=1` を付けると共有せずに描く（比較用）。
+
+`examples/xmas/forest.py` は樅の木を 1,500 本植える。1 本に約 330 万本の線分と 200 万枚の三角形があるが、
+RTX 3080 での GPU メモリの使用は全体で 2 GB（複製すると 1 本ごとに約 0.5 GB 増える）。
+
+```sh
+python3 examples/teddy/make.py && python3 examples/xmas/make.py && python3 examples/xmas/forest.py
+BACKEND=optix ./alaya examples/xmas/Forest.alaya build/Forest.png
+python3 test_instances.py cuda optix                             # 検査
 ```

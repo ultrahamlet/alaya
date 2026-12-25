@@ -1,5 +1,5 @@
 """Compile a selected SSQ geometry tree to a CPU distance function."""
-import argparse, math, sys, subprocess, tempfile
+import argparse, math, os, sys, subprocess, tempfile
 from pathlib import Path
 from run import png
 
@@ -134,12 +134,16 @@ def output(scene,out,backend=None,strict=False):
     if suffix not in ('.png','.ppm','.pfm'):
         raise ValueError('expected .png, .ppm, .pfm (linear) or .alaya output')
     if graph:
-        code,paths=compile_graph(scene,generate,vec,num)
+        # Metal draws every copy out. So does ALAYA_DRAW_OUT=1, for comparisons.
+        wanted=backend or os.getenv('BACKEND','cpu')
+        metal=wanted=='metal' or wanted=='auto' and sys.platform=='darwin'
         c=Camera()
     elif scene.mesh and not scene.mesh.is_file():
         raise FileNotFoundError(scene.mesh)
     with tempfile.TemporaryDirectory(dir='build') as tmp:
         path=Path(tmp)
+        if graph:
+            code,paths=compile_graph(scene,generate,vec,num,None if metal or os.getenv('ALAYA_DRAW_OUT')=='1' else path)
         (path/'field.inc').write_text(code)
         ppm=path/'image.ppm'
         grade=scene.grade if graph and suffix!='.pfm' else None

@@ -280,7 +280,7 @@ def checked(src,folder):
     g=read_graph(root,folder/'Scene.alaya')
     if len(g.nodes)>128:raise ValueError('too many objects')
     check_shaders(g)
-    for _,_,obj in g.flatten():
+    for obj in [p[4] for k,p in g.nodes.values() if k=='object']:
         if isinstance(obj,tuple):generate(obj[0].expression(),(0,0,0),1,obj[1],(0,0,0))
     return g
 

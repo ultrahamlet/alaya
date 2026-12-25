@@ -1,6 +1,6 @@
 # Alaya 4.0 preview
 
-[Hair and fur · curves drawn without polygons](ASL.md#毛--curvescpu--cuda) · [Teddy](examples/teddy/Teddy.alaya)
+[Instances · a forest from one tree](ASL.md#インスタンス) · [Hair and fur · curves drawn without polygons](ASL.md#毛--curvescpu--cuda) · [Teddy](examples/teddy/Teddy.alaya)
 [Phase 7D · Scaling to ten million balls](ASL.md#phase-7d--scaling-experiment)
 [Phase 7B · CPU octree measurements](ASL.md#phase-7b--cpu-octree)
 [Phase 7A · SQM blob-bulk CPU input](ASL.md#phase-7a--sqm-packed-fields) · [50k scene](examples/Bulk50k.alaya)

@@ -6,13 +6,6 @@
 
 constexpr int hairIndex = 2147483646;   // Hit::index of a fibre; Hit::segment is the segment
 
-FN float hairBox(DEV const Bounds &b, F o, F inv, float end) {
-  const F a = (b.lo - o) * inv, c = (b.hi - o) * inv;
-  const float n = fmax(0.f, fmax(fmin(a.x, c.x), fmax(fmin(a.y, c.y), fmin(a.z, c.z))));
-  const float f = fmin(end, fmin(fmax(a.x, c.x), fmin(fmax(a.y, c.y), fmax(a.z, c.z))));
-  return n <= f * 1.000001f ? n : 1e30f;
-}
-
 // Closest approach of the ray and the axis. The fibre is a ribbon turned to the ray, so there is
 // no surface to hit twice; the BSDF knows the round cross-section.
 FN bool hitSegment(HairSegment q, F o, F d, float end, LOCAL float &t, LOCAL float &u, LOCAL float &v) {
@@ -34,9 +27,9 @@ FN bool hitSegment(HairSegment q, F o, F d, float end, LOCAL float &t, LOCAL flo
 #ifndef ALAYA_RT_DEVICE
 // The builder keeps the tree at most 60 levels deep. The loops have one exit each: nvcc 12.9 -O3
 // makes wrong code when rays of a warp return from inside the nested loops.
-FN Hit intersectHair(Scene g, F o, F d, Hit hit, bool shadow) {
+FN Hit walkHair(Scene g, int root, F o, F d, Hit hit, bool shadow) {
   const F inv = {recip(d.x), recip(d.y), recip(d.z)};
-  int stack[64], size = 0, node = hairBox(g.hairNodes[0], o, inv, hit.dist) < 1e29f ? 0 : -1;
+  int stack[64], size = 0, node = boxEntry(g.hairNodes[root], o, inv, hit.dist) < 1e29f ? root : -1;
   while (node >= 0) {
     const Bounds b = g.hairNodes[node];
     node = -1;
@@ -53,24 +46,27 @@ FN Hit intersectHair(Scene g, F o, F d, Hit hit, bool shadow) {
       }
       if (shadow && hit.index == hairIndex) size = 0;
     } else {
-      const float x = hairBox(g.hairNodes[b.l], o, inv, hit.dist), y = hairBox(g.hairNodes[b.r], o, inv, hit.dist);
+      const float x = boxEntry(g.hairNodes[b.l], o, inv, hit.dist), y = boxEntry(g.hairNodes[b.r], o, inv, hit.dist);
       const int near = x <= y ? b.l : b.r, far = x <= y ? b.r : b.l;
       if (fmax(x, y) < 1e29f) stack[size++] = far;
       if (fmin(x, y) < 1e29f) node = near;
     }
     while (node < 0 && size > 0) {
       const int next = stack[--size];
-      if (hairBox(g.hairNodes[next], o, inv, hit.dist) < 1e29f) node = next;
+      if (boxEntry(g.hairNodes[next], o, inv, hit.dist) < 1e29f) node = next;
     }
   }
   return hit;
 }
+FN Hit intersectHair(Scene g, F o, F d, Hit hit, bool shadow) { return walkHair(g, 0, o, d, hit, shadow); }
 
+#ifndef ALAYA_INSTANCES
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
   Hit hit = intersectSolids(g, o, d, maxT, shadow);
   if (shadow && hit.index >= 0) return hit;
   return intersectHair(g, o, d, hit, shadow);
 }
+#endif
 #endif
 
 // ---- BSDF. x is the fibre axis, z the viewing direction without its part along the axis.
@@ -192,7 +188,7 @@ FN F sampleHair(LOCAL const HairLobes &q, LOCAL unsigned &seed) {
   return norm(q.x * si + q.y * (ci * sin(phi)) + q.z * (ci * cos(phi)));
 }
 FN HairLobes hairAt(Scene g, LOCAL const Hit &hit, F v) {
-  const HairSegment q = g.hair[hit.segment];
+  const HairSegment q = segmentAt(g, hit);
 #ifdef ALAYA_DEVICE
   const DMaterial mat = dMaterial(q.material);
 #else

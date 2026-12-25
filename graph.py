@@ -2,7 +2,7 @@ import re
 """Alaya v0.2 scene graph, with local XYZ rotations and uniform scales."""
 from dataclasses import dataclass, field
 from pathlib import Path
-import json, math, os
+import json, math, os, struct
 from grade import FIELDS as GRADE_FIELDS, Grade
 from scene_ir import shape, Shape, Render
 
@@ -99,7 +99,7 @@ class Curves:
 
 
 def has_curves(scene):
-    return isinstance(scene,Graph) and any(isinstance(d,Curves) for _,_,d in scene.flatten())
+    return isinstance(scene,Graph) and any(k=='object' and isinstance(p[4],Curves) for k,p in scene.nodes.values())
 
 
 @dataclass(frozen=True)
@@ -203,26 +203,73 @@ class Graph:
     grade: Grade=None  # None: no (grade ...) entry
     clamp: float=None  # ceiling on one sample's brightest channel; None = no ceiling
 
+    def _target(self,name,active):
+        """Object or group that a node draws, its placement and an explicit material."""
+        if name in active or name not in self.nodes:
+            raise ValueError('cyclic or missing node '+name)
+        kind,(pos,deg,s,material,data)=self.nodes[name]
+        place=Transform(pos,rotation(deg),s)
+        if kind!='instance': return name,place,None
+        if data not in self.nodes or self.nodes[data][0]=='instance':
+            raise ValueError('instance needs object or group '+data)
+        if self.nodes[data][0]=='group' and material:
+            raise ValueError('an instance of a group has no material')
+        return data,place,material
+
+    def _draw(self,target,world,material,active):
+        """Every shape below an object or group placed at world."""
+        if target in active: raise ValueError('cyclic or missing node '+target)
+        kind,(_,_,_,own,data)=self.nodes[target]
+        if kind=='group':
+            for child in data:
+                t,place,m=self._target(child,active|{target})
+                yield from self._draw(t,world.compose(place),m,active|{target,child}-{t})
+        else:
+            material=material or own
+            if material not in self.materials and not (material is None and isinstance(data,Path)):
+                raise ValueError('missing material for '+target)
+            yield world,material,data
+
     def flatten(self):
-        def visit(name,parent,active):
-            if name in active or name not in self.nodes:
-                raise ValueError('cyclic or missing node '+name)
-            kind,props=self.nodes[name]
-            pos,deg,s,material,data=props
-            world=parent.compose(Transform(pos,rotation(deg),s))
-            if kind=='group':
-                for child in data:
-                    yield from visit(child,world,active|{name})
-            else:
-                if kind=='instance':
-                    if data not in self.nodes or self.nodes[data][0]!='object':
-                        raise ValueError('instance needs object '+data)
-                    original=self.nodes[data][1]
-                    material=material or original[3]
-                    data=original[4]
-                if material not in self.materials and not (material is None and isinstance(data,Path)):
-                    raise ValueError('missing material for '+name)
-                yield world,material,data
+        """All shapes in world space, copies included."""
+        for n in self._roots():
+            t,place,m=self._target(n,set())
+            yield from self._draw(t,place,m,{n}-{t})
+
+    def split(self):
+        """The same without copying meshes and curves: (shapes in world space, parts, copies).
+
+        What an instance names becomes a part, a list of shapes in its own space. A copy is
+        (placement, material or None, part). Inside a part, instances are drawn out."""
+        sources={p[4] for k,p in self.nodes.values() if k=='instance'}
+        shapes,parts,copies,known,sizes=[],[],[],{},{}
+        def size(t,active):   # groups of instances of groups grow exponentially, so count before drawing
+            if t in active: raise ValueError('cyclic or missing node '+t)
+            if t not in sizes:
+                kind,p=self.nodes[t]
+                sizes[t]=1 if kind=='object' else sum(size(self._target(c,active|{t})[0],active|{t}) for c in p[4])
+            return sizes[t]
+        def visit(n,parent,active):
+            t,place,m=self._target(n,active)
+            world=parent.compose(place)
+            if t in sources:
+                if t not in known:
+                    if size(t,set())>1000000: raise ValueError('too many shapes in '+t)
+                    inner=list(self._draw(t,Transform(),None,set()))
+                    solid=[x for x in inner if isinstance(x[2],(Path,Curves))]
+                    known[t]=(len(parts) if solid else -1),[x for x in inner if not isinstance(x[2],(Path,Curves))]
+                    if solid: parts.append(solid)
+                part,rest=known[t]
+                if len(shapes)+len(rest)>1000000: raise ValueError('too many shapes')
+                if part>=0: copies.append((world,m,part))
+                shapes.extend((world.compose(w),m or mat,data) for w,mat,data in rest)
+            elif self.nodes[t][0]=='group':
+                for child in self.nodes[t][1][4]: visit(child,world,active|{n})
+            else: shapes.extend(self._draw(t,world,m,active|{n}-{t}))
+        for n in self._roots(): visit(n,Transform(),set())
+        return shapes,parts,copies
+
+    def _roots(self):
         children={c for k,p in self.nodes.values() if k=='group' for c in p[4]}
         seen=set()
         for k,p in self.nodes.values():
@@ -238,9 +285,7 @@ class Graph:
                 if n in chain: raise ValueError('parent cycle')
                 chain.add(n)
                 n=parents[n]
-        for n in self.nodes:
-            if n not in children:
-                yield from visit(n,Transform(),set())
+        return [n for n in self.nodes if n not in children]
 
 
 def read_graph(root,path):
@@ -390,9 +435,12 @@ def read_graph(root,path):
                               one(p.get('material',[None])),data)
         else: raise ValueError('unknown field '+kind)
     graph=Graph(cam,cfg,mats,lights,nodes,root[1][1],ior,shaders,aspect,bumps,displacements,volumes,lens,grade,clamp)
-    if not cam or not cfg or not lights or not list(graph.flatten()):
+    if not cam or not cfg or not lights or not nodes:
         raise ValueError('expected camera, render, lights and objects')
-    for _,mat,data in graph.flatten():
+    items,parts,copies=graph.split()   # also checks the nodes
+    if not items and not copies: raise ValueError('expected camera, render, lights and objects')
+    items+=[x for part in parts for x in part]+list({(m,k):(None,m,parts[k][0][2]) for _,m,k in copies if m}.values())
+    for _,mat,data in items:
         if isinstance(data,Curves) and any(mat in d for d in (ior,shaders,bumps,displacements)):
             raise ValueError('curves need a material without ior, shader, bump or displacement')
     return graph
@@ -484,8 +532,10 @@ def volume_code(g,vec,num):
     return '\n'.join(lines+['default:return VolumeBox{};}}'])+'\n'
 
 
-def compile_graph(g,generate,vec,num):
-    """Generate only validated numeric literals. Pass paths as separate argv entries."""
+def compile_graph(g,generate,vec,num,folder=None):
+    """Generate only validated numeric literals. Pass paths as separate argv entries.
+
+    With a folder, instances share their meshes and curves, and the placements are written there."""
     lines=['#define ALAYA_GRAPH 1',*lens_code(g,num)]
     if g.volumes: lines.append(volume_code(g,vec,num))
     if g.aspect: lines.append('#define ALAYA_ASPECT '+num(g.aspect))
@@ -504,10 +554,12 @@ def compile_graph(g,generate,vec,num):
     bulk=[]
     loaders=[]
     hair=[]
-    for w,mat,data in g.flatten():
-        idx=list(g.materials).index(mat) if mat else -1
+    slots={name:i for i,name in enumerate(g.materials)}
+    def placement(w,mat): return '{'+','.join([vec(w.offset),*(vec(row) for row in w.rot),num(w.scale),str(slots.get(mat,-1))])+'}'
+    shapes,parts,copies=g.split() if folder else (g.flatten(),[],[])
+    for w,mat,data in shapes:
         disp_amp=g.displacements.get(mat,(None,None,0.,0.))[2]
-        tr='{'+','.join([vec(w.offset),*(vec(row) for row in w.rot),num(w.scale),str(idx)])+'}'
+        tr=placement(w,mat)
         if isinstance(data,Bulk):
             width={'xyzs':4,'xyzsw':5,'xyzs3r3':9}[data.fmt]
             loaders.append(f'blobFields.emplace_back(Placement{tr},1.f,readBulk(files[{len(bulk)}],{width},{num(data.weight)}),{num(disp_amp)});')
@@ -543,8 +595,28 @@ def compile_graph(g,generate,vec,num):
         table('BlobField','blobFields',blobs)
         lines.append('#endif')
     table('Implicit','implicits',fields)
-    if hair:
+    if hair or any(isinstance(x[2],Curves) for part in parts for x in part):
         table('Placement','hairPlacements',[tr for tr,_ in hair])
         table('F','hairShape',[vec((c.width,c.variation,0)) for _,c in hair])
         paths.extend(c.file for _,c in hair)
+    if copies:
+        lines.append(f'constexpr int partCount={len(parts)};')
+        solid=[(k,*x) for k,part in enumerate(parts) for x in part if isinstance(x[2],Path)]
+        curved=[(k,*x) for k,part in enumerate(parts) for x in part if isinstance(x[2],Curves)]
+        for x in solid+curved:
+            file=getattr(x[3],'file',x[3])
+            if not file.is_file(): raise FileNotFoundError(file)
+        table('Placement','partMeshes',[placement(w,m) for _,w,m,_ in solid])
+        table('int','partMeshOwner',[str(k) for k,*_ in solid])
+        paths.extend(x[3] for x in solid)
+        if curved:
+            table('Placement','partHair',[placement(w,m) for _,w,m,_ in curved])
+            table('F','partHairShape',[vec((c.width,c.variation,0)) for *_,c in curved])
+            table('int','partHairOwner',[str(k) for k,*_ in curved])
+            paths.extend(c.file for *_,c in curved)
+        elif hair:
+            for typ,name in (('Placement','partHair'),('F','partHairShape'),('int','partHairOwner')): table(typ,name,[])
+        file=Path(folder)/'placements.bin'
+        file.write_bytes(b''.join(struct.pack('<13f2i',*w.rot[0],*w.rot[1],*w.rot[2],*w.offset,w.scale,slots.get(m,-1),k) for w,m,k in copies))
+        paths.append(file)
     return '\n'.join(lines)+'\n',paths

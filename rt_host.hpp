@@ -55,9 +55,49 @@ struct Tracer {
     } else keep.push_back(move(out));
     return h;
   }
+  OptixTraversableHandle triangles(const Primitive *t, size_t n) {
+    const unsigned flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
+    vector<F> v;
+    v.reserve(3 * n);
+    for (size_t i = 0; i < n; i++) { v.push_back(t[i].a); v.push_back(t[i].a + t[i].e); v.push_back(t[i].a + t[i].f); }
+    Buffer data(v.data(), v.size() * sizeof(F));
+    const CUdeviceptr at = data.at();
+    OptixBuildInput in{};
+    in.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
+    in.triangleArray.vertexFormat = OPTIX_VERTEX_FORMAT_FLOAT3;
+    in.triangleArray.vertexBuffers = &at;
+    in.triangleArray.numVertices = unsigned(v.size());
+    in.triangleArray.flags = &flags;
+    in.triangleArray.numSbtRecords = 1;
+    return build(in, true);
+  }
+#ifdef ALAYA_HAIR
+  OptixTraversableHandle fibres(const HairSegment *hair, size_t n) {
+    const unsigned flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
+    vector<OptixAabb> box;
+    box.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+      const HairSegment &q = hair[i];
+      box.push_back({min(q.a.x - q.ra, q.b.x - q.rb), min(q.a.y - q.ra, q.b.y - q.rb), min(q.a.z - q.ra, q.b.z - q.rb),
+                     max(q.a.x + q.ra, q.b.x + q.rb), max(q.a.y + q.ra, q.b.y + q.rb), max(q.a.z + q.ra, q.b.z + q.rb)});
+    }
+    Buffer data(box.data(), box.size() * sizeof(OptixAabb));
+    const CUdeviceptr at = data.at();
+    OptixBuildInput in{};
+    in.type = OPTIX_BUILD_INPUT_TYPE_CUSTOM_PRIMITIVES;
+    in.customPrimitiveArray.aabbBuffers = &at;
+    in.customPrimitiveArray.numPrimitives = unsigned(box.size());
+    in.customPrimitiveArray.flags = &flags;
+    in.customPrimitiveArray.numSbtRecords = 1;
+    return build(in, true);
+  }
+#endif
   Tracer(const vector<Primitive> &t
 #ifdef ALAYA_HAIR
          , const vector<HairSegment> &hair
+#endif
+#ifdef ALAYA_INSTANCES
+         , const vector<Part> &parts, const vector<Instance> &copies
 #endif
          ) {
     const auto begin = chrono::steady_clock::now();
@@ -70,44 +110,43 @@ struct Tracer {
     auto add = [&](OptixTraversableHandle h, unsigned id) {
       OptixInstance i{};
       i.transform[0] = i.transform[5] = i.transform[10] = 1;
-      i.instanceId = i.sbtOffset = id;
+      i.instanceId = id;
+      i.sbtOffset = id % 2;
       i.visibilityMask = 255;
       i.traversableHandle = h;
       inst.push_back(i);
     };
-    const unsigned flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
-    if (!t.empty()) {
-      vector<F> v;
-      v.reserve(3 * t.size());
-      for (const Primitive &p : t) { v.push_back(p.a); v.push_back(p.a + p.e); v.push_back(p.a + p.f); }
-      Buffer data(v.data(), v.size() * sizeof(F));
-      const CUdeviceptr at = data.at();
-      OptixBuildInput in{};
-      in.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
-      in.triangleArray.vertexFormat = OPTIX_VERTEX_FORMAT_FLOAT3;
-      in.triangleArray.vertexBuffers = &at;
-      in.triangleArray.numVertices = unsigned(v.size());
-      in.triangleArray.flags = &flags;
-      in.triangleArray.numSbtRecords = 1;
-      add(build(in, true), 0);
-    }
+#ifdef ALAYA_INSTANCES
+    // World geometry first, then the parts. Each part has one tree that all its copies use.
+    if (parts.at(0).tri) add(triangles(&t[0], parts[0].tri), 0);
 #ifdef ALAYA_HAIR
-    {
-      vector<OptixAabb> box;
-      box.reserve(hair.size());
-      for (const HairSegment &q : hair)
-        box.push_back({min(q.a.x - q.ra, q.b.x - q.rb), min(q.a.y - q.ra, q.b.y - q.rb), min(q.a.z - q.ra, q.b.z - q.rb),
-                       max(q.a.x + q.ra, q.b.x + q.rb), max(q.a.y + q.ra, q.b.y + q.rb), max(q.a.z + q.ra, q.b.z + q.rb)});
-      Buffer data(box.data(), box.size() * sizeof(OptixAabb));
-      const CUdeviceptr at = data.at();
-      OptixBuildInput in{};
-      in.type = OPTIX_BUILD_INPUT_TYPE_CUSTOM_PRIMITIVES;
-      in.customPrimitiveArray.aabbBuffers = &at;
-      in.customPrimitiveArray.numPrimitives = unsigned(box.size());
-      in.customPrimitiveArray.flags = &flags;
-      in.customPrimitiveArray.numSbtRecords = 1;
-      add(build(in, true), rtHair);
+    if (parts[0].hair) add(fibres(&hair[0], parts[0].hair), rtHair);
+#endif
+    vector<OptixTraversableHandle> solid, fur;
+    for (const Part &p : parts) {
+      solid.push_back(p.tris ? triangles(&t[p.tri], p.tris) : 0);
+#ifdef ALAYA_HAIR
+      fur.push_back(p.hairs ? fibres(&hair[p.hair], p.hairs) : 0);
+#else
+      fur.push_back(0);
+#endif
     }
+    for (size_t k = 0; k < copies.size(); k++) {
+      const Instance &q = copies[k];
+      const OptixTraversableHandle part[2] = {solid[q.part], fur[q.part]};
+      for (unsigned kind = 0; kind < 2; kind++) {
+        if (!part[kind]) continue;
+        add(part[kind], unsigned(2 * k + 2) + kind);
+        const float m[12] = {q.x.x * q.scale, q.x.y * q.scale, q.x.z * q.scale, q.offset.x, q.y.x * q.scale, q.y.y * q.scale,
+                             q.y.z * q.scale, q.offset.y, q.z.x * q.scale, q.z.y * q.scale, q.z.z * q.scale, q.offset.z};
+        memcpy(inst.back().transform, m, sizeof m);
+      }
+    }
+#else
+    if (!t.empty()) add(triangles(t.data(), t.size()), 0);
+#ifdef ALAYA_HAIR
+    add(fibres(hair.data(), hair.size()), rtHair);
+#endif
 #endif
     if (!inst.empty()) {
       Buffer data(inst.data(), inst.size() * sizeof(OptixInstance));

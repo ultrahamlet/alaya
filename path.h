@@ -49,6 +49,12 @@ struct VolumeLight { F position, power; float radiusSquared; };
 // Part of a fibre from a to b with the radii ra and rb. tone scales the absorption of the strand.
 struct HairSegment { F a, b; float ra, rb, tone; int material; };
 #endif
+#ifdef ALAYA_INSTANCES
+// A copy of a shared part: rows of its rotation, the root nodes of the part (-1 = none), its first
+// triangle and fibre, and a material slot for all of it (-1 = as in the part).
+struct Instance { F x, y, z, offset; float scale; int tri, hair, firstTri, firstHair, material, part; };
+struct Part { int tri, tris, hair, hairs, triRoot, hairRoot; };
+#endif
 struct Scene {
   DEV const Primitive *t;
   DEV const Bounds *b;
@@ -81,6 +87,13 @@ struct Scene {
   DEV const HairSegment *hair;
   DEV const Bounds *hairNodes;
 #endif
+#ifdef ALAYA_INSTANCES
+  DEV const Instance *inst;
+  DEV const Bounds *instNodes;
+#ifdef ALAYA_FAST_ISECT
+  const void *const *partTrees;   // 8-wide BVHs of the parts; null selects the scalar ones
+#endif
+#endif
 };
 struct Camera {
   F eye, right, up, front;
@@ -112,7 +125,55 @@ struct Hit {
 #ifdef ALAYA_HAIR
   int segment;
 #endif
+#ifdef ALAYA_INSTANCES
+  int instance;   // 1 + the copy that was hit; 0 = geometry in world space
+#endif
 };
+#if defined(ALAYA_HAIR) || defined(ALAYA_INSTANCES)
+FN float boxEntry(DEV const Bounds &b, F o, F inv, float end) {
+  const F a = (b.lo - o) * inv, c = (b.hi - o) * inv;
+  const float n = fmax(0.f, fmax(fmin(a.x, c.x), fmax(fmin(a.y, c.y), fmin(a.z, c.z))));
+  const float f = fmin(end, fmin(fmax(a.x, c.x), fmin(fmax(a.y, c.y), fmax(a.z, c.z))));
+  return n <= f * 1.000001f ? n : 1e30f;
+}
+#endif
+#ifdef ALAYA_INSTANCES
+FN F turn(Instance q, F v) { return {dp(q.x, v), dp(q.y, v), dp(q.z, v)}; }
+FN F turnBack(Instance q, F v) { return q.x * v.x + q.y * v.y + q.z * v.z; }
+#endif
+// The triangle or fibre of a hit, in world space.
+FN Primitive primitiveAt(Scene g, Hit hit) {
+  Primitive t = g.t[hit.index];
+#ifdef ALAYA_INSTANCES
+  if (hit.instance > 0) {
+    const Instance q = g.inst[hit.instance - 1];
+    t.a = turn(q, t.a) * q.scale + q.offset;
+    t.e = turn(q, t.e) * q.scale;
+    t.f = turn(q, t.f) * q.scale;
+    t.na = turn(q, t.na);
+    t.nb = turn(q, t.nb);
+    t.nc = turn(q, t.nc);
+    if (q.material >= 0) t.m = 12 + q.material;
+  }
+#endif
+  return t;
+}
+#ifdef ALAYA_HAIR
+FN HairSegment segmentAt(Scene g, Hit hit) {
+  HairSegment s = g.hair[hit.segment];
+#ifdef ALAYA_INSTANCES
+  if (hit.instance > 0) {
+    const Instance q = g.inst[hit.instance - 1];
+    s.a = turn(q, s.a) * q.scale + q.offset;
+    s.b = turn(q, s.b) * q.scale + q.offset;
+    s.ra *= q.scale;
+    s.rb *= q.scale;
+    if (q.material >= 0) s.material = q.material;
+  }
+#endif
+  return s;
+}
+#endif
 // A box filled by a DR :volume shader. slot selects the shader.
 struct VolumeBox { F lo, hi, ambient; float g; int slot; };
 #if defined(ALAYA_LISP_CORE)
@@ -146,8 +207,8 @@ FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
 }
 #else
 // Balanced median splits keep traversal depth below 48.
-#ifdef ALAYA_HAIR
-FN Hit intersectSolids(Scene g, F o, F d, float maxT, bool shadow) {   // hair.hpp adds the fibres
+#if defined(ALAYA_HAIR) || defined(ALAYA_INSTANCES)
+FN Hit intersectSolids(Scene g, F o, F d, float maxT, bool shadow) {   // hair.hpp and instances.hpp add the rest
 #else
 FN Hit intersectScene(Scene g, F o, F d, float maxT, bool shadow) {
 #endif
@@ -290,6 +351,9 @@ FN_ONCE Eval evaluateBSDF(Mat a, F n, F v, F l, float prob) {
 #ifdef ALAYA_HAIR
 #include "hair.hpp"
 #endif
+#ifdef ALAYA_INSTANCES
+#include "instances.hpp"
+#endif
 FN F skyLight(F d) {
   float f = sat(d.z * 1.5f);
   return F{.92f, .89f, .8f} * (1 - f) + F{.29f, .54f, .97f} * f;
@@ -337,7 +401,7 @@ FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, LOCAL F &n) 
     const DMaterial mat = dMaterial(dObject(int(hit.u)).slot);
     return {mat.color,mat.rough,mat.metal,mat.ior};
   }
-  const Primitive t = g.t[hit.index];
+  const Primitive t = primitiveAt(g, hit);
   n = cam.smooth ? norm(t.na+(t.nb-t.na)*hit.u+(t.nc-t.na)*hit.v) : norm(cp(t.e,t.f));
   if (dp(n,d)>0) n=n*(-1.f);
   Mat a = surface(t.m,p,n,cam.textureStrength);
@@ -352,7 +416,7 @@ FN Mat volumeBounceMaterial(Scene g, Camera cam, Hit hit, F p, F d, LOCAL F &n) 
     n = hit.v ? blobNormal(blobFields[int(hit.u)],p) : fieldNormal(p,int(hit.u));
     material = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
   } else {
-    const Primitive t = g.t[hit.index];
+    const Primitive t = primitiveAt(g, hit);
     n = cam.smooth ? norm(t.na+(t.nb-t.na)*hit.u+(t.nc-t.na)*hit.v) : norm(cp(t.e,t.f));
     material = t.m-12;
   }
@@ -408,7 +472,7 @@ FN Mat glassMaterial(Scene g, Hit hit) {
 #ifdef ALAYA_DEVICE
   int slot;
   if (hit.index == 2147483647) slot = dObject(int(hit.u)).slot;
-  else slot = g.t[hit.index].m - 12;
+  else slot = primitiveAt(g, hit).m - 12;
   if (slot >= 0) {
     DMaterial mat = dMaterial(slot);
     a = {mat.color, mat.rough, mat.metal, mat.ior};
@@ -417,7 +481,7 @@ FN Mat glassMaterial(Scene g, Hit hit) {
   int slot;
   if (hit.index == sdfIndex)
     slot = hit.v ? blobFields[int(hit.u)].tr.material : implicits[int(hit.u)].tr.material;
-  else slot = g.t[hit.index].m - 12;
+  else slot = primitiveAt(g, hit).m - 12;
   if (slot >= 0) {
     GraphMat mat = palette[slot];
     a = {mat.color, mat.rough, mat.metal, mat.ior};
@@ -435,7 +499,8 @@ FN F outwardNormal(Scene g, Hit hit, F p) {
   if (hit.index == sdfIndex)
     return hit.v ? blobNormal(blobFields[int(hit.u)],p) : fieldNormal(p, int(hit.u));
 #endif
-  return norm(cp(g.t[hit.index].e, g.t[hit.index].f));
+  const Primitive t = primitiveAt(g, hit);
+  return norm(cp(t.e, t.f));
 }
 
 // Light reaching o along l. Glass tints shadow rays but does not bend them.
@@ -554,7 +619,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
     } else
 #endif
     if (hit.index >= 0) {
-      Primitive t = g.t[hit.index];
+      Primitive t = primitiveAt(g, hit);
       if (cam.smooth)
         n = norm(t.na + (t.nb - t.na) * hit.u + (t.nc - t.na) * hit.v);
       else

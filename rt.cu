@@ -21,8 +21,16 @@ FN_ONCE Hit optixHit(F o, F d, float maxT, bool shadow) {
     hit.dist = optixHitObjectGetRayTmax();
     hit.u = __uint_as_float(optixHitObjectGetAttribute_0());
     hit.v = __uint_as_float(optixHitObjectGetAttribute_1());
+    const unsigned id = optixHitObjectGetInstanceId();
+#ifdef ALAYA_INSTANCES
+    if (id > rtHair) {
+      const Instance q = params.scene.inst[id / 2 - 1];
+      hit.instance = id / 2;
+      hit.index += id % 2 == rtHair ? q.firstHair : q.firstTri;
+    }
+#endif
 #ifdef ALAYA_HAIR
-    if (optixHitObjectGetInstanceId() == rtHair) {
+    if (id % 2 == rtHair) {
       hit.segment = hit.index;
       hit.index = hairIndex;
     }
@@ -78,7 +86,7 @@ extern "C" __global__ void __raygen__guide() {
     if (hit.index < 0) ;
 #ifdef ALAYA_HAIR
     else if (hit.index == hairIndex) {
-      const HairSegment q = g.hair[hit.segment];
+      const HairSegment q = segmentAt(g, hit);
       const F axis = norm(q.b - q.a);
       a = dMaterial(q.material).color;
       n = norm(axis * dp(d, axis) - d);
@@ -88,7 +96,7 @@ extern "C" __global__ void __raygen__guide() {
       int slot;
       if (hit.index == 2147483647) { n = dNormal(g, int(hit.u), p); slot = dObject(int(hit.u)).slot; }
       else {
-        const Primitive t = g.t[hit.index];
+        const Primitive t = primitiveAt(g, hit);
         n = cam.smooth ? norm(t.na + (t.nb - t.na) * hit.u + (t.nc - t.na) * hit.v) : norm(cp(t.e, t.f));
         slot = t.m - 12;
       }
@@ -104,10 +112,21 @@ extern "C" __global__ void __raygen__guide() {
 
 #ifdef ALAYA_HAIR
 extern "C" __global__ void __intersection__hair() {
-  // Instances have the identity transform, so world and object rays are equal.
-  const float3 o = optixGetWorldRayOrigin(), d = optixGetWorldRayDirection();
   float t, u, v;
+#ifdef ALAYA_INSTANCES
+  // The object ray carries the scale of the copy; the ribbon test wants a direction of length 1.
+  const float3 p = optixGetObjectRayOrigin(), q = optixGetObjectRayDirection();
+  const F to = {q.x, q.y, q.z};
+  const float size = sqrt(dp(to, to));
+  const unsigned id = optixGetInstanceId();
+  const int first = id > rtHair ? params.scene.inst[id / 2 - 1].firstHair : 0;
+  if (hitSegment(params.scene.hair[first + optixGetPrimitiveIndex()], F{p.x, p.y, p.z}, to * (1.f / size), optixGetRayTmax() * size, t, u, v))
+    optixReportIntersection(t / size, 0, __float_as_uint(u), __float_as_uint(v));
+#else
+  // The only instance has the identity transform, so world and object rays are equal.
+  const float3 o = optixGetWorldRayOrigin(), d = optixGetWorldRayDirection();
   if (hitSegment(params.scene.hair[optixGetPrimitiveIndex()], F{o.x, o.y, o.z}, F{d.x, d.y, d.z}, optixGetRayTmax(), t, u, v))
     optixReportIntersection(t, 0, __float_as_uint(u), __float_as_uint(v));
+#endif
 }
 #endif

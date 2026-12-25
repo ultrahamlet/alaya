@@ -1,7 +1,7 @@
 // Reads .hair files and builds the tree over their segments. Used by render.cpp with ALAYA_HAIR.
 #include <cstdint>
 #include <cstring>
-#include <future>
+#include "tree_host.hpp"
 namespace hairhost {
 // The HAIR format of Cem Yuksel (http://www.cemyuksel.com/research/hairmodels/): a 128 byte header,
 // then uint16 segments per strand, float xyz points and float thickness (the diameter).
@@ -36,108 +36,23 @@ inline void load(const char *path, const Placement &tr, float width, float varia
     }
   }
 }
-struct Box {
-  F lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-  void add(F a, F b) {
-    lo = {min(lo.x, a.x), min(lo.y, a.y), min(lo.z, a.z)};
-    hi = {max(hi.x, b.x), max(hi.y, b.y), max(hi.z, b.z)};
-  }
-  float area() const {
-    const F e = hi - lo;
-    return e.x < 0 ? 0 : e.x * e.y + e.y * e.z + e.z * e.x;
-  }
-};
-struct Item { Box box; F mid; int id; };
-// Binned surface area heuristic. Median splits below level 32 bound the depth.
-struct Builder {
-  vector<Item> item;
-  vector<Bounds> node;
-  atomic<int> used{1};
-  int split(int a, int e, int level) {
-    Box c;
-    for (int i = a; i < e; i++) c.add(item[i].mid, item[i].mid);
-    const F size = c.hi - c.lo;
-    const int bins = 16;
-    auto get = [](const F &v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
-    auto bin = [&](const Item &q, int k) {
-      return min(bins - 1, int((get(q.mid, k) - get(c.lo, k)) / get(size, k) * bins));
-    };
-    float best = 1e30f;
-    int axis = -1, cut = 0;
-    if (level < 32)
-      for (int k = 0; k < 3; k++) {
-        if (!(get(size, k) > 0)) continue;
-        Box box[bins];
-        int num[bins] = {};
-        for (int i = a; i < e; i++) {
-          const int b = bin(item[i], k);
-          box[b].add(item[i].box.lo, item[i].box.hi);
-          num[b]++;
-        }
-        float right[bins];
-        int below[bins];
-        Box sum;
-        for (int b = bins - 1, n = 0; b > 0; b--) {
-          sum.add(box[b].lo, box[b].hi);
-          below[b] = n += num[b];
-          right[b] = sum.area() * n;
-        }
-        sum = Box();
-        for (int b = 0, n = 0; b < bins - 1; b++) {
-          sum.add(box[b].lo, box[b].hi);
-          n += num[b];
-          if (n && below[b + 1] && sum.area() * n + right[b + 1] < best) {
-            best = sum.area() * n + right[b + 1];
-            axis = k;
-            cut = b;
-          }
-        }
-      }
-    if (axis >= 0)
-      return int(partition(item.begin() + a, item.begin() + e, [&](const Item &q) { return bin(q, axis) <= cut; }) - item.begin());
-    axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
-    nth_element(item.begin() + a, item.begin() + (a + e) / 2, item.begin() + e,
-                [&](const Item &p, const Item &q) { return get(p.mid, axis) < get(q.mid, axis); });
-    return (a + e) / 2;
-  }
-  void make(int id, int a, int e, int level) {
-    Box b;
-    for (int i = a; i < e; i++) b.add(item[i].box.lo, item[i].box.hi);
-    node[id] = {b.lo, b.hi, a, e, -1, -1};
-    if (e - a <= 3) return;
-    const int m = split(a, e, level), child = used.fetch_add(2);
-    node[id].l = child;
-    node[id].r = child + 1;
-    if (level < 6 && e - a > 20000) {
-      auto job = async(launch::async, [=] { make(child, a, m, level + 1); });
-      make(child + 1, m, e, level + 1);
-      job.get();
-    } else {
-      make(child, a, m, level + 1);
-      make(child + 1, m, e, level + 1);
-    }
-  }
-};
 // Sorts the segments into tree order.
 inline vector<Bounds> build(vector<HairSegment> &hair) {
   if (hair.empty()) throw runtime_error("the .hair files have no segments");
   if (hair.size() > 500000000u) throw runtime_error("too many hair segments");
-  Builder b;
-  b.item.resize(hair.size());
-  b.node.resize(2 * hair.size());
+  vector<treehost::Item> item(hair.size());
   for (size_t i = 0; i < hair.size(); i++) {
     const HairSegment &q = hair[i];
     const F ra = {q.ra, q.ra, q.ra}, rb = {q.rb, q.rb, q.rb};
-    b.item[i].box.add(q.a - ra, q.a + ra);
-    b.item[i].box.add(q.b - rb, q.b + rb);
-    b.item[i].mid = (q.a + q.b) * .5f;
-    b.item[i].id = int(i);
+    item[i].box.add(q.a - ra, q.a + ra);
+    item[i].box.add(q.b - rb, q.b + rb);
+    item[i].mid = (q.a + q.b) * .5f;
+    item[i].id = int(i);
   }
-  b.make(0, 0, int(hair.size()), 0);
-  b.node.resize(b.used);
+  vector<Bounds> node = treehost::build(item, 3);
   vector<HairSegment> sorted(hair.size());
-  for (size_t i = 0; i < hair.size(); i++) sorted[i] = hair[b.item[i].id];
+  for (size_t i = 0; i < hair.size(); i++) sorted[i] = hair[item[i].id];
   hair.swap(sorted);
-  return move(b.node);
+  return node;
 }
 }

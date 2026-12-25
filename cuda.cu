@@ -44,6 +44,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_HAIR
             ,const vector<HairSegment>& hair,const vector<Bounds>& hairNodes
 #endif
+#ifdef ALAYA_INSTANCES
+            ,const vector<Part>& parts,const vector<Instance>& copies,const vector<Bounds>& copyNodes
+#endif
             ) {
 #ifdef ALAYA_WAVE_BATCH
   auto init=WaveBatch::Clock::now();
@@ -60,6 +63,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #endif
 #ifdef ALAYA_HAIR
   buffers+=hair.size()*sizeof(HairSegment)+hairNodes.size()*sizeof(Bounds);
+#endif
+#ifdef ALAYA_INSTANCES
+  buffers+=copies.size()*sizeof(Instance)+copyNodes.size()*sizeof(Bounds);
 #endif
   if(freeBytes<buffers+(size_t(2048)<<20))
     throw runtime_error("CUDA reserve: insufficient free VRAM");
@@ -91,6 +97,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   scene.hair=upload(hair);
   scene.hairNodes=upload(hairNodes);
 #endif
+#ifdef ALAYA_INSTANCES
+  scene.inst=upload(copies);
+  scene.instNodes=upload(copyNodes);
+#endif
 #ifdef ALAYA_CLOUDS
   const float *gridDensity=upload(density), *gridSunlight=upload(sunlight);
   check(cudaMemcpyToSymbol(cloud::deviceDensity,&gridDensity,sizeof(gridDensity)));
@@ -100,6 +110,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
   rt::Tracer tracer(t
 #ifdef ALAYA_HAIR
                     , hair
+#endif
+#ifdef ALAYA_INSTANCES
+                    , parts, copies
 #endif
                     );
   if (const char *list = getenv("ALAYA_RT_FRAMES")) {
@@ -157,6 +170,10 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_HAIR
   cudaFree(const_cast<HairSegment*>(scene.hair));
   cudaFree(const_cast<Bounds*>(scene.hairNodes));
+#endif
+#ifdef ALAYA_INSTANCES
+  cudaFree(const_cast<Instance*>(scene.inst));
+  cudaFree(const_cast<Bounds*>(scene.instNodes));
 #endif
   cudaFree(const_cast<DBall*>(scene.balls));
   cudaFree(const_cast<DCell*>(scene.cells));
