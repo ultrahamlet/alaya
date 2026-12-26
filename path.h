@@ -643,7 +643,7 @@ FN F pathSample(Scene g, Camera cam, F d, LOCAL unsigned &s) {
       result = result + energy * skyLight(d);
       break;
     }
-#ifdef ALAYA_HAIR
+#if defined(ALAYA_HAIR) && (defined(ALAYA_GRAPH) || defined(D_GRAPH))
     if (hit.index == hairIndex) {
       // Light scatters all around a fibre, so there is no normal and no offset from the surface.
       const HairLobes fibre = hairAt(g, hit, d * (-1.f));

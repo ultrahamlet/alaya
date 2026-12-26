@@ -111,7 +111,6 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
     if has_curves(scene):
-        if chosen=='metal': raise ValueError('curves need the CPU, CUDA or OptiX backend')
         base.append('-DALAYA_HAIR')
     if has(scene,Spheres):
         if chosen=='metal': raise ValueError('spheres need the CPU, CUDA or OptiX backend')

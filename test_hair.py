@@ -1,4 +1,4 @@
-"""Fibres: BSDF, intersection, file format and scene language. `python3 test_hair.py cuda` also compares CUDA with the CPU."""
+"""Fibres: BSDF, intersection, file format and scene language. `python3 test_hair.py cuda` or `metal` also compares that GPU with the CPU."""
 import array
 import os
 from pathlib import Path
@@ -95,7 +95,7 @@ def build(folder):
                                      "FN Hit dTrace(Scene,F,F,Hit h,bool){return h;}\n"
                                      "struct DObject{int slot;};FN DObject dObject(int){return {};}FN F dNormal(Scene,int,F){return {};}\n")
     (folder/'check.cpp').write_text(CHECK)
-    subprocess.run(['c++', '-std=c++17', '-O2', '-pthread', '-DALAYA_HAIR', '-I'+str(folder), '-I'+str(ROOT), folder/'check.cpp', '-o', folder/'check'], check=True)
+    subprocess.run(['c++', '-std=c++17', '-O2', '-pthread', '-DALAYA_HAIR', '-I'+str(folder), '-iquote', ROOT, folder/'check.cpp', '-o', folder/'check'], check=True)
     subprocess.run([folder/'check'], check=True)
 
 
@@ -135,17 +135,17 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build') as tmp:
     cpu = picture(folder, scene(), 'cpu')
     bare = picture(folder, scene('(radius 1) (sdf (sphere (radius .01)))'), 'cpu')
     assert sum(abs(a-b) for a, b in zip(cpu, bare)) > .02*sum(cpu), 'the fur is visible'
-    others = ['reference']+(['cuda'] if 'cuda' in sys.argv else [])
+    others = ['reference']+[k for k in ('cuda', 'metal') if k in sys.argv]
     for name in others:
         other = picture(folder, scene(), name)
         mean = [sum(q[c::3])/len(q)*3 for q in (cpu, other) for c in range(3)]
         rms = (sum((a-b)**2 for a, b in zip(cpu, other))/len(cpu))**.5
         print(name, 'mean', *('%.4f' % m for m in mean), 'RMS difference %.4f' % rms)
         assert all(abs(a-b) < .01*a for a, b in zip(mean[:3], mean[3:])), name
-    if 'cuda' in sys.argv:
-        # A diverged warp must not add samples twice: that gives bright dashes on the smooth floor.
+    for gpu in others[1:]:
+        # A diverged warp must not add samples twice, nor bands of pixels overlap: that gives bright dashes on the smooth floor.
         large = scene().replace('(height 160) (spp 256)', '(height 640) (spp 256)')
-        q = picture(folder, large, 'cuda')
+        q = picture(folder, large, gpu)
         n, rows = 640, 640
         grey = [sum(q[(rows-1-y)*n*3+x*3:(rows-1-y)*n*3+x*3+3]) for y in range(rows) for x in range(n)]   # .pfm is bottom up
         dashes = 0
@@ -155,6 +155,6 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build') as tmp:
                 near = sorted(grey[j+k*n] for k in (-3, -2, -1, 1, 2, 3))
                 bright += grey[j] > near[-1]+3*(near[-1]-near[0])+.01*near[-1]
             dashes += bright >= 6
-        print('cuda dashes:', dashes)
+        print(gpu, 'dashes:', dashes)
         assert dashes == 0, 'samples added twice'
 print('PASS hair')

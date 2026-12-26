@@ -60,6 +60,13 @@ static NSString *metalSource() {
   src = [@"#define ALAYA_CLOUDS 1\n#define ALAYA_CLOUD_GRID_DEVICE 1\n" stringByAppendingString:
       [src stringByReplacingOccurrencesOfString:@"#include \"cloud_volume.hpp\"" withString:cloud]];
 #endif
+#ifdef ALAYA_HAIR
+  NSString *hairCode = [NSString stringWithContentsOfFile:@"hair.hpp"
+                                                 encoding:NSUTF8StringEncoding error:&err];
+  if (!hairCode) throw runtime_error("hair.hpp missing");
+  src = [@"#define ALAYA_HAIR 1\n" stringByAppendingString:
+      [src stringByReplacingOccurrencesOfString:@"#include \"hair.hpp\"" withString:hairCode]];
+#endif
 #ifdef ALAYA_WAVE_BATCH
   src = [@"#define ALAYA_WAVE_BATCH 1\n" stringByAppendingString:src];
 #endif
@@ -95,8 +102,16 @@ static NSString *metalSource() {
 #ifdef ALAYA_WAVE_BATCH
                  @"constant WaveFrame& wave [[buffer(8)]],"
 #endif
+#ifdef ALAYA_HAIR
+                 @"device const HairSegment* hair [[buffer(18)]],device const Bounds* hairNodes [[buffer(19)]],"
+                 @"constant uint& first [[buffer(20)]],"
+#endif
                  @"uint j [[thread_position_in_grid]]){Camera "
+#ifdef ALAYA_HAIR
+                 @"c=cam;j+=first;if(j>=uint(c.w*c.h))return;"
+#else
                  @"c=cam;if(j>=uint(c.w*c.h))return;"
+#endif
 #ifdef ALAYA_WAVE_BATCH
                  @"WaveFrame w=wave;"
 #endif
@@ -113,6 +128,9 @@ static NSString *metalSource() {
                  @",emission,scatter,layers,lights,haze,heatShift,lightCount"
 #endif
 #endif
+#ifdef ALAYA_HAIR
+                 @",hair,hairNodes"
+#endif
                  @"};F "
                  @"val=renderPixel(g,c,int(j),start,min(start+4,c.spp));if("
                  @"start>0)val=val+rgb[j];rgb[j]=val;}"];
@@ -128,6 +146,9 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_MV_GPU
             ,const vector<F>& emission,const vector<F>& scatter,const vector<VolumeLayer>& layers,const vector<VolumeLight>& lights,const vector<float>& haze,F heatShift
 #endif
+#endif
+#ifdef ALAYA_HAIR
+            ,const vector<HairSegment>& hair,const vector<Bounds>& hairNodes
 #endif
             ) {
   @autoreleasepool {
@@ -189,14 +210,28 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
       throw runtime_error("Metal volume buffer allocation");
 #endif
 #endif
+#ifdef ALAYA_HAIR
+    id<MTLBuffer> hairBuf = [dev newBufferWithBytes:hair.data()
+        length:hair.size()*sizeof(HairSegment) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> hairNodeBuf = [dev newBufferWithBytes:hairNodes.data()
+        length:hairNodes.size()*sizeof(Bounds) options:MTLResourceStorageModeShared];
+    if (!hairBuf || !hairNodeBuf) throw runtime_error("Metal hair buffer allocation");
+#endif
 #ifdef ALAYA_WAVE_BATCH
     WaveBatch batch;
     WaveFrame wave;
     while (batch.next(c, wave)) {
       batch.start();
 #endif
+    // Rays through fur are slow. Small bands of pixels keep each command short, so that the
+    // display stays responsive and macOS does not stop a command that runs for too long.
+#ifdef ALAYA_HAIR
+    const size_t band = 2048 * pipe.threadExecutionWidth;   // whole threadgroups: bands must not overlap
+#else
+    const size_t band = rgb.size();
+#endif
     for (int k = 0; k < c.spp; k += 4)
-      @autoreleasepool {
+      for (size_t first = 0; first < rgb.size(); first += band) @autoreleasepool {
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipe];
@@ -229,8 +264,14 @@ void gpuRun(const vector<Primitive> &t, const vector<Bounds> &b, Camera c,
 #ifdef ALAYA_WAVE_BATCH
         [enc setBytes:&wave length:sizeof(wave) atIndex:8];
 #endif
+#ifdef ALAYA_HAIR
+        [enc setBuffer:hairBuf offset:0 atIndex:18];
+        [enc setBuffer:hairNodeBuf offset:0 atIndex:19];
+        const unsigned offset = unsigned(first);
+        [enc setBytes:&offset length:sizeof(offset) atIndex:20];
+#endif
         auto w = pipe.threadExecutionWidth;
-        [enc dispatchThreadgroups:MTLSizeMake((rgb.size() + w - 1) / w, 1, 1)
+        [enc dispatchThreadgroups:MTLSizeMake((min(band, rgb.size() - first) + w - 1) / w, 1, 1)
             threadsPerThreadgroup:MTLSizeMake(w, 1, 1)];
         [enc endEncoding];
         [cb commit];
