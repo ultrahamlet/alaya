@@ -109,7 +109,6 @@ def render(scene,folder,args,generate,vec,num,backend=None,strict=False):
     if os.getenv('ALAYA_DISPLACEMENT_REFERENCE')=='1':
         base.append('-DALAYA_DISPLACEMENT_REFERENCE')
     if has_curves(scene):
-        if chosen=='metal': raise ValueError('curves need the CPU or CUDA backend')
         base.append('-DALAYA_HAIR')
     lisp=[]
     shaded=bool(getattr(scene,'shaders',None) or getattr(scene,'bumps',None) or getattr(scene,'displacements',None)

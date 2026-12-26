@@ -360,7 +360,7 @@ python3 test_lens.py cuda                             # 検査
 `./alaya clouds` にもレンズと現像が効く。動画で auto を使うと、コマごとに明るさが揺れることがある。
 ブラウザの編集画面の速い表示には、レンズも現像も反映されない。
 
-## 毛 — curves（CPU / CUDA）
+## 毛 — curves（CPU / CUDA / Metal）
 
 髪や毛皮を、太さのある曲線のまま描く。ポリゴンには変換しない。v0.3 の object の形状として指定する。
 
@@ -382,7 +382,8 @@ python3 test_lens.py cuda                             # 検査
 - offset、rotate、scale、group、instance が使える。scale は太さにもかかる。instance は毛の本数だけメモリが増える。
 - 物体の表面から出た光線は 0.00045 だけ離れた所から始まる。毛の半径がこれより十分大きくなる長さの単位を選ぶ
   （人の髪ならセンチメートル。メートルでは根元の影が抜ける）。
-- 未対応: Metal、`./alaya clouds`、MCP。
+- CPU、CUDA、Metal で使える。
+- 未対応: `./alaya clouds`、MCP。
 
 `./alaya fur` は OBJ の表面に毛を生やして `.hair` を作る。面の向きは外向きにそろえておく。
 
@@ -390,5 +391,5 @@ python3 test_lens.py cuda                             # 検査
 ./alaya fur body.obj body.hair --count 80000 --length .25 --radius .005 --curl .03 --clump .5
 python3 examples/teddy/make.py                                   # クマの形と毛を作る
 BACKEND=cuda ./alaya examples/teddy/Teddy.alaya build/Teddy.png
-python3 test_hair.py cuda                                        # 検査
+python3 test_hair.py cuda                                        # 検査。Mac では metal
 ```

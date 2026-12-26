@@ -1,9 +1,13 @@
 // Fibres (hair, fur): line segments with a radius, tested directly against the ray, and the hair
 // BSDF of Chiang, Bitterli, Tappan and Burley 2016 in the form used by pbrt. Compiled only with
-// -DALAYA_HAIR, which accelerator.py passes when a scene has (curves ...). CPU and CUDA.
+// -DALAYA_HAIR, which accelerator.py passes when a scene has (curves ...). CPU, CUDA and
+// Metal, where metal.mm pastes this file into path.h.
 //
 // path.h includes this file after intersectSolids(), which it wraps into intersectScene().
 
+#ifdef __METAL_VERSION__
+constant   // Metal wants an address space on globals
+#endif
 constexpr int hairIndex = 2147483646;   // Hit::index of a fibre; Hit::segment is the segment
 
 FN float hairBox(DEV const Bounds &b, F o, F inv, float end) {
@@ -184,6 +188,7 @@ FN F sampleHair(LOCAL const HairLobes &q, LOCAL unsigned &seed) {
   }
   return norm(q.x * si + q.y * (ci * sin(phi)) + q.z * (ci * cos(phi)));
 }
+#if defined(ALAYA_GRAPH) || defined(D_GRAPH)   // metal.mm includes path.h without a scene
 FN HairLobes hairAt(Scene g, LOCAL const Hit &hit, F v) {
   const HairSegment q = g.hair[hit.segment];
 #ifdef ALAYA_DEVICE
@@ -193,3 +198,4 @@ FN HairLobes hairAt(Scene g, LOCAL const Hit &hit, F v) {
 #endif
   return hairLobes(norm(q.b - q.a), v, hit.u, hairAbsorption(mat.color, mat.rough) * q.tone, mat.rough);
 }
+#endif

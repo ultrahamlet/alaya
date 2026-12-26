@@ -1,6 +1,6 @@
 """(render (clamp x)): one sample's brightest channel is held at x, the colour is kept, and without it nothing changes.
 
-`python3 test_clamp.py cuda` also checks CUDA. No SBCL is needed.
+`python3 test_clamp.py cuda` or `metal` also checks that GPU. No SBCL is needed.
 """
 import array
 import os
@@ -56,7 +56,7 @@ def main():
         write_graph(g, folder/"b.alaya")
         assert "(clamp 2.5)" in (folder/"b.alaya").read_text()
         assert read_graph(parse(scene()), folder/"a.alaya").clamp is None
-        for backend in ["cpu"]+[k for k in sys.argv[1:] if k == "cuda"]:
+        for backend in ["cpu"]+[k for k in sys.argv[1:] if k in ("cuda", "metal")]:
             raw, plain = render(folder, scene(), backend)
             top = max(max(p) for p in plain)
             assert top > 1, ("the test needs a bright ball", top)
