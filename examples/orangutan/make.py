@@ -94,6 +94,11 @@ p, n = roots(body, int(400000*SHARE), furry, skin); p, n = tufted(p, n, 14, .055
 base = np.where(p[:, 2] > 2.62, .62, .92); arm = np.abs(p[:, 0]) > 1.0; base = np.where(arm & (p[:, 2] > 1.0), .95, base); base = np.where((p[:, 2] < .95) & (p[:, 1] < -.6), .50, base)
 length = (base*(.20+.80*ramp(.02, .55, d))*R.uniform(.72, 1.12, len(p))).astype('f4')
 comb = away*(1.5*(1-ramp(.0, .35, d)))[:, None]+A(0, .25, .0)*((p[:, 2] > 3.0) & (np.abs(p[:, 0]) < .8))[:, None]
+# the sides of the head: long locks that frame the face; only the face shortens and parts them, not the ears
+side = ramp(.26, .50, np.abs(p[:, 0]))*ramp(2.50, 2.72, p[:, 2])*(np.abs(p[:, 0]) < .86); face = lambda q: union(SKIN[:4], q, .030); e = face(p)
+length = (length*(1-side)+side*1.45*(.50+.50*ramp(.02, .30, e))*R.uniform(.75, 1.1, len(p))).astype('f4')
+locks = slope(face, p)*(1.3*(1-ramp(.0, .35, e)))[:, None]+np.sign(p[:, :1])*A(.55, 0, 0)
+comb = comb*(1-side[:, None])+locks*side[:, None]
 hair = drape(p, n, length, 16, .30, 3.4, comb.astype('f4'), 14, .66, .20); thick = np.linspace(1, 0, 17)**.5*.8+.2
 shade = np.repeat(R.random(len(hair)//14), 14)*.75+R.random(len(hair))*.25
 COLOURS = [(.27, .032, .006), (.44, .060, .008), (.60, .100, .011), (.76, .170, .020)]; cut = [0, .22, .55, .84, 1.01]
