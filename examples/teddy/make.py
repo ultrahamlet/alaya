@@ -33,13 +33,14 @@ def ellipsoids(parts, hidden, rows=40, cols=72):
     return points, faces
 
 
-for name, parts, options in [
-        ('body', BODY, dict(count=230000, length=.27, radius=.0052, curl=.030, turns=1.7, gravity=.35, clump=.55, spread=.30, seed=3)),
-        ('pale', PALE, dict(count=45000, length=.12, radius=.0045, curl=.016, turns=1.4, gravity=.25, clump=.40, spread=.30, seed=5))]:
-    points, faces = ellipsoids(parts, BODY+PALE)
-    with (HERE/(name+'.obj')).open('w') as f:
-        f.write('o '+name+'\nsm 1\n')
-        f.writelines('v %.5f %.5f %.5f\n' % p for p in points)
-        f.writelines('f %d %d %d\n' % tuple(i+1 for i in t) for t in faces)
-    write_hair(HERE/(name+'.hair'), grow(points, faces, **options))
-    print(name, len(faces), 'triangles', options['count'], 'strands')
+if __name__ == "__main__":
+    for name, parts, options in [
+            ('body', BODY, dict(count=230000, length=.27, radius=.0052, curl=.030, turns=1.7, gravity=.35, clump=.55, spread=.30, seed=3)),
+            ('pale', PALE, dict(count=45000, length=.12, radius=.0045, curl=.016, turns=1.4, gravity=.25, clump=.40, spread=.30, seed=5))]:
+        points, faces = ellipsoids(parts, BODY+PALE)
+        with (HERE/(name+'.obj')).open('w') as f:
+            f.write('o '+name+'\nsm 1\n')
+            f.writelines('v %.5f %.5f %.5f\n' % p for p in points)
+            f.writelines('f %d %d %d\n' % tuple(i+1 for i in t) for t in faces)
+        write_hair(HERE/(name+'.hair'), grow(points, faces, **options))
+        print(name, len(faces), 'triangles', options['count'], 'strands')
